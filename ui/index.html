@@ -335,7 +335,7 @@ const VIS_PRESETS=[
   {id:15,n:'Emerald Cinema',d:'Cool emerald-green film tint &amp; deep shadows',c:'#22c55e'}
 ];
 const XOM_MSG='Requires FSELF/dump (retail XOM)';
-const DATA_FG_TXT={'0':'OFF','1':'Starting','2':'Installed, no frames yet','3':'ON (Smooth 2x)','-1':'Setup failed (see log)','-2':'Too late at launch','-3':'No 64 MB (relaunch GTA)','-4':'Buffers refused','-5':'Setup froze'};
+const DATA_FG_TXT={'0':'OFF','1':'Starting','2':'Installed, no frames yet','3':'ON','-1':'Setup failed (see log)','-2':'Too late at launch','-3':'No 64 MB (relaunch GTA)','-4':'Buffers refused','-5':'Setup froze'};
 const dataFgTxt=v=>DATA_FG_TXT[String(v||0)]||'?';
 const QUICK_CFG=[
   {k:'fg',l:'Frame Generation',s:'Enable before launch (64 MB pool); pause/resume live once active',t:'sw',live:1,dis:()=>state.xom_mode&&state.is_pro?XOM_MSG:''},
@@ -347,6 +347,8 @@ const QUICK_CFG=[
 const XOM_QUICK_CFG=[
   {k:'fps',l:'FPS Cap (Live)',s:'Set 60 for unlocked framerate on 60 Hz output, or 30 for stock',t:'seg',vals:[30,40,60],names:['30','40','60'],live:1},
   {k:'fg',l:'Frame Generation (Next Launch)',s:'Experimental 30 \u2192 60 for base PS5; holds the FPS cap at 30. Takes effect when GTA VI is started again',t:'sw',m:'base',live:1},
+  {k:'fg_mode',l:'FrameGen Mode',s:'MOTION 2x leans toward the newer frame where the two disagree: less ghosting',t:'seg',vals:[1,3],names:['Smooth 2x','MOTION 2x'],m:'base',live:1,dis:()=>!+state.config.fg?'Enable Frame Generation first':''},
+  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Tracks HUD edges instead of holding the whole minimap area.',t:'sw',m:'base',live:1,dis:()=>+state.config.fg&&+state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on'},
   {k:'res_pct',l:'Render Scale % (Live PSSR)',s:'Native PS5 Pro PSSR tiers via CSettingsManager (safe within stock VRAM)',t:'seg',vals:[0,50,60,65],names:['Stock','50%','59%','67%'],m:'pro',live:1},
   {k:'auto_fps',l:'Auto-FPS Dynamic LOD (Live)',s:'Smoothly lowers LOD Scale when live FPS drops below target',t:'seg',vals:[0,40,60],names:['OFF','40','60'],live:1},
   {k:'motion_blur',l:'Motion Blur (Live)',s:'OFF for sharper motion &amp; small GPU savings',t:'sw',live:1},
@@ -612,7 +614,7 @@ async function loadStatus(full=true){
     if(ftMs>0){ftHist.push(ftMs);if(ftHist.length>60)ftHist.shift();drawFt();}
     document.getElementById('formatBar').classList.toggle('show',badFormat);
     const fgLbl=xom?dataFgTxt(j.data_fg):(badFormat?'Inactive':j.config&&j.config.fg?j.config.fg_mode===3?'ON (MOTION 2x)':(j.config.fg_mode===2?'ON (Smooth 3x)':(j.config.fg_mode===1?'ON (Smooth 2x)':'ON (Low-Latency)')):'OFF');
-    document.getElementById('infoTxt').innerHTML=xom?('<span>Mode: <b>XOM Data-Only</b> &middot; FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; Target: <b>'+(j.data_fg>0?30:(j.config&&j.config.fps?j.config.fps:60))+' FPS</b> &middot; FG: <b>'+fgLbl+'</b>'+(j.data_fg>0?' &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b>':'')+' &middot; Game Lock: <b>'+(j.xom_lock||'--')+'</b> &middot; Motion Blur: <b>'+(j.config&&j.config.motion_blur?'ON':'OFF')+'</b></span>'):('<span>FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; FG: <b>'+fgLbl+'</b> &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b>'+(j.lfc_rate>=0?' &middot; LFC: <b>rate '+j.lfc_rate+'</b> ('+(j.lfc_changes||0)+')':'')+'</span>'+(j.drs_pct>0?'<span>Scale: <b>'+j.drs_pct+'%</b></span>':''));
+    document.getElementById('infoTxt').innerHTML=xom?('<span>Mode: <b>XOM Data-Only</b> &middot; FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; Target: <b>'+(j.data_fg>0?30:(j.config&&j.config.fps?j.config.fps:60))+' FPS</b> &middot; FG: <b>'+fgLbl+'</b>'+(j.data_fg>0?' &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b> &middot; Mode: <b>'+(j.config&&j.config.fg_mode===3?'MOTION 2x':'Smooth 2x')+'</b>':'')+' &middot; Game Lock: <b>'+(j.xom_lock||'--')+'</b> &middot; Motion Blur: <b>'+(j.config&&j.config.motion_blur?'ON':'OFF')+'</b></span>'):('<span>FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; FG: <b>'+fgLbl+'</b> &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b>'+(j.lfc_rate>=0?' &middot; LFC: <b>rate '+j.lfc_rate+'</b> ('+(j.lfc_changes||0)+')':'')+'</span>'+(j.drs_pct>0?'<span>Scale: <b>'+j.drs_pct+'%</b></span>':''));
     const noFg=j.game_attached&&!j.fg_reg_state?1:0;
     const vrrOn=typeof j.vrr_on==='number'?j.vrr_on:-1;
     const xomN=xom?1:0;

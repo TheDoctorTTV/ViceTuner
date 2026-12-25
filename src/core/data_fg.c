@@ -20,7 +20,6 @@
 #define STUBS_OFF     0x3000u
 #define STUB_LEN      64u
 #define STUBS_MAX     6u
-#define COUNTER_OFF   0x20u     /* in the table page, in front of the function table */
 #define SYMS_OFF      0x100u
 #define SLOTS         2048u     /* 16 KB from got_start_rva: every import in both builds */
 #define INSTALL_MS    15000u
@@ -37,7 +36,7 @@
 
 _Static_assert(FG_ENTRY_TAA2U_EXEC == DATA_FG_EXEC_OFF, "data_fg_exec_va() returns this entry");
 /* The runtime looks this far in front of its table for the 120 Hz symbols: must be zero there. */
-_Static_assert(SYMS_OFF - (FG_RT_SYMS_RVA - FORCE120_SYM_RVA) >= COUNTER_OFF + 8u, "120 Hz table overlaps");
+_Static_assert(SYMS_OFF >= FG_RT_SYMS_RVA - FORCE120_SYM_RVA, "120 Hz table");
 _Static_assert(SYMS_OFF + sizeof(struct fg_rt_syms) <= PAGE, "table page");
 
 struct hook { uint64_t slot, from, to; };
@@ -53,8 +52,12 @@ static struct {
     unsigned hot_n;
     int hot_done;
     uint32_t last_exec;
+    int look_done;          /* g_look is what the runtime uses, or it could not be changed */
     struct data_fg_stats s;
 } g;
+
+/* The runtime reads this in front of its function table. Kept across sessions. */
+static struct fg_rt_ctrl g_look = { .fg_paused = 0u, .atw_disabled = 1u, .fg_mode = 1u, .pp_flags = 0u };
 
 /* The set-up runs in its own thread so that a step that never returns cannot take the
  * dashboard down. The main thread only waits meanwhile: the kernel access is not made for two. */
@@ -88,6 +91,16 @@ void data_fg_begin(int want, int fresh_launch, int memory_ok) {
     g.st = DATA_FG_WAITING;
 }
 
+void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud) {
+    uint32_t mode = fg_mode == 3u ? 3u : 1u;
+    uint32_t pp = mode == 3u ? (enhanced_hud ? 6u : 2u) << 24 : 0u; /* as vt_pack_fg_pp_flags() */
+    if (g_look.fg_mode == mode && g_look.pp_flags == pp)
+        return;
+    g_look.fg_mode = mode;
+    g_look.pp_flags = pp;
+    g.look_done = 0;
+}
+
 enum data_fg_state data_fg_status(void) { return g.st; }
 void data_fg_stats(struct data_fg_stats *out) { *out = g.s; }
 int data_fg_holds_30(void) { return g.st > DATA_FG_OFF; }
@@ -111,6 +124,9 @@ int data_fg_identify(uint32_t pid, uint64_t base) {
 }
 
 static uint64_t code_page(uint64_t base) { return data_fg_page(vt_profile_get(), base, DATA_FG_PAGE_CODE); }
+/* The game itself writes the counter while the mapping is executable, which can leave that page
+ * executable for good. So nothing else may live there. */
+static uint64_t count_page(uint64_t base) { return data_fg_page(vt_profile_get(), base, DATA_FG_PAGE_COUNT); }
 static uint64_t table_page(uint64_t base) { return data_fg_page(vt_profile_get(), base, DATA_FG_PAGE_TABLE); }
 
 static void setup_failed(const char *why) {
@@ -218,7 +234,7 @@ static int make_stub(uint8_t *out, uint32_t at, const uint32_t *rets, unsigned n
 
 /* Fills g_code with the runtime and the stubs. */
 static int make_code(uint64_t base, struct hook hot[STUBS_MAX], unsigned *hot_n) {
-    uint64_t code = code_page(base), table = table_page(base);
+    uint64_t code = code_page(base), table = table_page(base), counter = count_page(base);
     uint32_t rets[BLOB_MAX / SUBPAGE], off;
     unsigned n = 0, i;
     size_t len = 0;
@@ -241,7 +257,7 @@ static int make_code(uint64_t base, struct hook hot[STUBS_MAX], unsigned *hot_n)
     for (i = 0; i < g.hot_n; i++) {
         uint32_t at = STUBS_OFF + *hot_n * STUB_LEN;
         struct hook h = { find_import(base, g.hot[i]), g.hot[i], code + at };
-        if (!h.slot || !make_stub(g_code + at, at, rets, n, table + COUNTER_OFF, h.from))
+        if (!h.slot || !make_stub(g_code + at, at, rets, n, counter, h.from))
             continue;
         hot[(*hot_n)++] = h;
     }
@@ -251,7 +267,7 @@ static int make_code(uint64_t base, struct hook hot[STUBS_MAX], unsigned *hot_n)
 /* Gets the code page mapped executable: the game has to run every part of it once while the
  * mapping allows it. Afterwards the mapping is plain rw- again, as the write guard needs. */
 static int warm_up(uint32_t pid, uint64_t base, struct hook *hot, unsigned n) {
-    uint64_t code = code_page(base), counter = table_page(base) + COUNTER_OFF;
+    uint64_t code = code_page(base), counter = count_page(base);
     struct hook undo[STUBS_MAX];
     uint32_t runs = 0;
     unsigned i;
@@ -293,14 +309,13 @@ static int write_checked(uint32_t pid, uint64_t va, const void *src, void *back,
 
 static int write_tables(uint32_t pid, uint64_t base) {
     const struct vt_build_profile *p = vt_profile_get();
-    const struct fg_rt_ctrl ctrl = { .fg_paused = 0u, .atw_disabled = 1u, .fg_mode = 1u, .pp_flags = 0u };
     struct fg_rt_ctrl ctrl_back;
     struct fg_rt_ctx ctx, ctx_back;
     uint64_t syms = table_page(base) + SYMS_OFF;
     memset(&ctx, 0, sizeof(ctx));
     ctx.game_flip_rate = 1; /* this mode is always 60 Hz, also if the game set its rate earlier */
     return write_checked(pid, syms, &g_syms, &g_back, sizeof(g_syms)) &&
-           write_checked(pid, syms - sizeof(ctrl), &ctrl, &ctrl_back, sizeof(ctrl)) &&
+           write_checked(pid, syms - sizeof(g_look), &g_look, &ctrl_back, sizeof(g_look)) &&
            write_checked(pid, base + p->fg_rt_ctx_rva, &ctx, &ctx_back, sizeof(ctx));
 }
 
@@ -355,7 +370,7 @@ static int wait_for_wipe(uint32_t pid, uint64_t base) {
 
 static void install_steps(uint32_t pid, uint64_t base) {
     const struct vt_build_profile *p = vt_profile_get();
-    uint64_t code = code_page(base), table = table_page(base), sf;
+    uint64_t code = code_page(base), table = table_page(base), count = count_page(base), sf;
     struct hook hot[STUBS_MAX], h[7];
     unsigned hot_n = 0, n = 0;
 
@@ -371,7 +386,8 @@ static void install_steps(uint32_t pid, uint64_t base) {
     }
     if (!step("check the memory is empty", 0))
         return;
-    if (!code || !table || !page_is_zero(pid, code) || !page_is_zero(pid, table)) {
+    if (!code || !table || !count || !page_is_zero(pid, code) || !page_is_zero(pid, table) ||
+        !page_is_zero(pid, count)) {
         setup_failed("the memory for it is not empty");
         return;
     }
@@ -427,7 +443,9 @@ static void install_steps(uint32_t pid, uint64_t base) {
     }
     g.st = DATA_FG_HOOKED;
     g.in_game = 1;
-    logmsg("OK", "data_fg: Frame Generation is in the game");
+    g.look_done = 1;
+    logmsg("OK", "data_fg: Frame Generation is in the game (%s%s)", g_look.fg_mode == 3u ? "MOTION 2x" : "Smooth 2x",
+           (g_look.pp_flags >> 26) & 1u ? ", Enhanced HUD" : "");
     ps5_log_flush();
 }
 
@@ -521,6 +539,22 @@ static void late_setflip(uint32_t pid, uint64_t base, const struct fg_rt_ctx *c)
         ps5_log_flush();
 }
 
+/* One try per change: where the write guard says no, the setting waits for the next launch. */
+static void push_look(uint32_t pid, uint64_t base) {
+    uint64_t va = table_page(base) + SYMS_OFF - sizeof(g_look);
+    struct fg_rt_ctrl back;
+    int ok;
+    if (g.look_done)
+        return;
+    g.look_done = 1;
+    memset(&back, 0xa5, sizeof(back));
+    if (!proc_read(pid, va, (uint8_t *)&back, sizeof(back)) && !memcmp(&back, &g_look, sizeof(back)))
+        return;
+    ok = write_checked(pid, va, &g_look, &back, sizeof(g_look));
+    logmsg(ok ? "OK" : "INFO", "data_fg: %s%s %s", g_look.fg_mode == 3u ? "MOTION 2x" : "Smooth 2x",
+           (g_look.pp_flags >> 26) & 1u ? " + Enhanced HUD" : "", ok ? "active" : "starts with the next game launch");
+}
+
 static void summary(uint32_t pid, const struct fg_rt_ctx *c) {
     struct fg_pace_ctl sc;
     memset(&sc, 0, sizeof(sc));
@@ -560,6 +594,7 @@ static void watch(uint32_t pid, uint64_t base, unsigned long now) {
         ps5_log_flush();
     }
     late_setflip(pid, base, &c);
+    push_look(pid, base);
     if (c.fg_flip_cnt && (c.reg_state & FG_BUFFER_REGISTERED))
         g.st = DATA_FG_ACTIVE;
     else if (c.fg_alloc_rc || c.fg_map_rc)

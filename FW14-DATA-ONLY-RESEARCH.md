@@ -264,12 +264,27 @@ patch lands in the wrong place. Motion blur probably makes it worse, because the
 not part of the motion data. Normal-mode users report similar ghosting at 30→60, which
 also points away from the data-only install.
 
-To try, cheapest first:
+**Changes in `2.4.3b-fg2` (not run yet):**
 
-1. Motion blur off, then the MOTION 2x mode (`fg_mode=3`).
-2. Log the captured velocity/depth descriptors while turning, to rule them in or out.
-3. Replace the unmoved-copy fallback: give uncovered areas the background's motion and
-   take them from whichever real frame shows that spot (what ps5-fgng does; GPL-3.0).
+- *Only the newer frame's pixel is rejected:* use the older frame's moved pixel. Before,
+  this happened only at the screen edge.
+- *Both are rejected:* use the newer frame's moved pixel, unless what it would bring along
+  is UI or an object in front of this spot. Otherwise the unmoved pixel stays.
+- Pixels that are still on screen (UI, the player's car shadow) keep the unmoved pixel.
+- MOTION 2x and Enhanced HUD work in data-only mode. The warm-up counter moved to a page
+  of its own, because GTA writing it during the `rwx` window is probably what left the
+  settings page executable and so locked by the write guard (§5).
+
+The compiled shader may be 5264 bytes at most (`shader_code` in `fg_runtime.h`); fg2 uses
+5248. A larger change needs that table to grow, which also moves normal-mode data.
+
+**Still open:**
+
+1. The UI. The shader sees only the finished picture and guesses at UI from still pixels
+   and fixed boxes. The real fix is GTA's own UI layer, as ps5-fgng uses, found without
+   reading code.
+2. Motion blur is not in the motion data, so it should be off while generating.
+3. Areas that neither real frame shows cannot be recovered, only hidden better.
 
 ### 6.7 The photosensitivity rule
 
@@ -283,9 +298,9 @@ before it is presented** — generated frames included.
 
 ## 7. Status and the one open problem
 
-A 30→60 frame generator ran on a retail XOM copy with no code cave (build
-`2.4.2-fw14.16`). That code has been recovered and ported to v2.4.3b as `2.4.3b-fg1`; **the
-port has not been built or run yet.** It installs before the normal data-only session starts,
-which then accepts the hooked upscaler slot and holds the FPS cap at 30.
+A 30→60 frame generator runs on a retail XOM copy with no code cave. First on
+`2.4.2-fw14.16`, and since 2026-12-25 on v2.4.3b as `2.4.3b-fg1`: 2966 generated frames,
+0 skipped, 33.4 ms per rendered frame. It installs before the normal data-only session
+starts, which then accepts the hooked upscaler slot and holds the FPS cap at 30.
 
-What is left before it could ship is the breakup during camera turns (§6.6).
+What is left is picture quality: ghosting, uncovered areas and the UI (§6.6).

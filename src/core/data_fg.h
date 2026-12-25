@@ -16,6 +16,7 @@
 
 /* Whole 16 KB pages at the end of a large .bss gap the normal mode also treats as unused. */
 #define DATA_FG_PAGE        0x4000u
+#define DATA_FG_PAGE_COUNT  0u          /* the warm-up counter, alone: see data_fg.c */
 #define DATA_FG_PAGE_CODE   1u          /* the runtime */
 #define DATA_FG_PAGE_TABLE  2u          /* its function table */
 #define DATA_FG_EXEC_OFF    0x10u       /* the runtime's upscaler hook in the code page */
@@ -56,6 +57,10 @@ struct data_fg_stats {
 
 /* Selects the build whose upscaler slots match, without waiting. 1 = found. */
 int data_fg_identify(uint32_t pid, uint64_t base);
+
+/* Picture settings, any time: Smooth 2x, or MOTION 2x when fg_mode is 3 (the other modes need
+ * 120 Hz or the controller hook). enhanced_hud only matters in MOTION 2x. */
+void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud);
 
 /* Start of a session. memory_ok: the launch-time reservation worked. */
 void data_fg_begin(int want, int fresh_launch, int memory_ok);

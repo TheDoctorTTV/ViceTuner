@@ -32,9 +32,14 @@
 
 #define PTW_PTE_PRESENT  0x1ULL
 #define PTW_PTE_PS       0x80ULL
+#define PTW_PTE_NX       0x8000000000000000ULL
 #define PTW_PHYS_MASK    0x000FFFFFFFFFF000ULL
 #define PTW_PHYS_BOUND   0x1000000000ULL
 #define PTW_CANON_KERNEL 0x1FFFFULL
+
+/* One kernel copy at most this long. Copies go through a pipe, and nothing longer than a few
+ * hundred bytes has been seen to work on 14.42. */
+#define PTW_CHUNK        0x400ULL
 
 /* a known value at a known virtual address, used to confirm a candidate dmap */
 static volatile uint64_t g_ptw_gt = 0x5E7C0DE5E7C0DE71ULL;
@@ -42,6 +47,11 @@ static volatile uint64_t g_ptw_gt = 0x5E7C0DE5E7C0DE71ULL;
 static int      g_ptw_state    = 0;  /* 0 = untried, 1 = ok, -1 = failed */
 static uint64_t g_ptw_dmap     = 0;
 static uint64_t g_ptw_pmap_off = 0;
+static int      g_ptw_need_nx  = 0;
+
+void ptwalk_require_nx(int on) {
+    g_ptw_need_nx = on;
+}
 
 static uint64_t ptw_vtophys(uint64_t dmap, uint64_t cr3, uint64_t va) {
     uint64_t table = cr3 & PTW_PHYS_MASK;
@@ -151,7 +161,7 @@ static int ptw_discover(void) {
 
 static int ptw_verify_phys(uint64_t phys, const uint8_t *expected,
                            uint64_t len) {
-    uint8_t actual[0x1000];
+    uint8_t actual[PTW_CHUNK];
     uint64_t done = 0;
     while (done < len) {
         uint64_t n = len - done;
@@ -198,6 +208,8 @@ int ptwalk_write(uint32_t pid, uint64_t va, const void *src, uint64_t len) {
         int      lvl = -1;
         if (ptw_walk_leaf(g_ptw_dmap, cr3, cur_va, &e, &lvl) != 0)
             return PTWALK_RESOLVE_FAILED;
+        if (g_ptw_need_nx && !(e & PTW_PTE_NX))
+            return PTWALK_REFUSED;
 
         uint64_t page_size;
         if      (lvl == 3) page_size = 0x1000ULL;
@@ -212,6 +224,7 @@ int ptwalk_write(uint32_t pid, uint64_t va, const void *src, uint64_t len) {
         uint64_t n = len - done;
         uint64_t avail = page_size - off_in_page;
         if (n > avail) n = avail;
+        if (n > PTW_CHUNK) n = PTW_CHUNK;
 
         if (phys >= PTW_PHYS_BOUND || phys + n < phys
             || phys + n > PTW_PHYS_BOUND)

@@ -712,6 +712,100 @@ static int verify_agc_driver_addrs(uint32_t pid, uint64_t fn_compute, uint64_t f
     return (comp_ok && dcb_ok) ? 1 : 0;
 }
 
+static void fg_syms_init(struct fg_rt_syms *syms, uint64_t base, uint32_t output_res) {
+    const struct vt_build_profile *prof = vt_profile_get();
+    uint32_t out_w = (output_res == 1440u) ? 2560u : ((output_res == 1080u) ? 1920u : 3840u);
+    uint32_t out_h = (output_res == 1440u) ? 1440u : ((output_res == 1080u) ? 1080u : 2160u);
+
+    memset(syms, 0, sizeof(*syms));
+    syms->magic = FG_CTX_MAGIC;
+    syms->flags = 15u; /* bit0: buf2, bit1: dma, bit2: pace, bit3: RDNA2 CS blend */
+    /* Store exact fg_rt_ctx VA in syms->base (XOM-safe multi-build addressing). */
+    syms->base = base + prof->fg_rt_ctx_rva;
+    syms->fn_taa2u_exec = base + prof->taa2u_exec_rva;
+    syms->fn_pssr_exec = base + prof->pssr_exec_rva;
+    syms->out_w = out_w;
+    syms->out_h = out_h;
+    syms->inv_out_w_bits = float_bits(1.0f / (float)out_w);
+    syms->inv_out_h_bits = float_bits(1.0f / (float)out_h);
+    syms->half_out_w_bits = float_bits(0.5f * (float)out_w);
+    syms->half_out_h_bits = float_bits(0.5f * (float)out_h);
+    syms->tsc_khz = (uint32_t)(sceKernelGetTscFrequency() / 1000ull);
+}
+
+static void fg_syms_videoout(uint32_t pid, uint32_t vo_h, struct fg_rt_syms *syms) {
+    syms->fn_reg_bufs2 = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutRegisterBuffers2");
+    syms->fn_submit_flip = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutSubmitFlip");
+    syms->fn_get_flip_st = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutGetFlipStatus");
+    syms->fn_set_flip_rate = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutSetFlipRate");
+    syms->fn_unreg_bufs = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutUnregisterBuffers");
+}
+
+uint64_t fg_setflip_sym(uint32_t pid) {
+    uint32_t agc_h = 0;
+    uint64_t fn;
+    if (kernel_dynlib_handle((pid_t)pid, "libSceAgc.sprx", &agc_h) != 0 || agc_h == 0)
+        return 0;
+    fn = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, agc_h, "sceAgcDcbSetFlip");
+    return fn ? fn : (uint64_t)kernel_dynlib_dlsym((pid_t)pid, agc_h, "sceAgcAcbSetFlip");
+}
+
+/* Everything but VideoOut: libkernel, AGC, the shader and the constant tables. */
+static int fg_syms_rest(uint32_t pid, uint64_t base, struct fg_rt_syms *syms) {
+    const struct vt_build_profile *prof = vt_profile_get();
+    uint32_t kern_h = 0;
+    if (kernel_dynlib_handle((pid_t)pid, "libkernel.sprx", &kern_h) == 0 && kern_h != 0) {
+        syms->fn_alloc_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelAllocateDirectMemory");
+        syms->fn_map_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelMapDirectMemory");
+        syms->fn_dmem_size = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetDirectMemorySize");
+        syms->fn_proc_time_us = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetProcessTime");
+        syms->fn_pth_create = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "scePthreadCreate");
+        syms->fn_usleep = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelUsleep");
+        memcpy(syms->thr_name, "fg_pace", 8);
+    }
+    {
+        uint32_t pad_h = 0;
+        if (kernel_dynlib_handle((pid_t)pid, "libScePad.sprx", &pad_h) == 0 && pad_h != 0)
+            syms->fn_pad_read_state = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, pad_h, "scePadReadState");
+    }
+    if (proc_read(pid, base + prof->agc_compute_got_rva, (uint8_t *)&syms->fn_agc_compute, 8) ||
+        proc_read(pid, base + prof->agc_submit_dcb_got_rva, (uint8_t *)&syms->fn_submit_dcb, 8)) {
+        logmsg("WARN", "fg_rt: failed to read AGC GOT slots");
+        return 0;
+    }
+    if (!verify_agc_driver_addrs(pid, syms->fn_agc_compute, syms->fn_submit_dcb)) {
+        logmsg("WARN", "fg_rt: AGC GOT slots (compute=0x%llx dcb=0x%llx) failed libSceAgcDriver check",
+               (unsigned long long)syms->fn_agc_compute, (unsigned long long)syms->fn_submit_dcb);
+        return 0;
+    }
+    syms->fn_dcb_set_flip = fg_setflip_sym(pid);
+    {
+#include "fg_shader_blob.h"
+        _Static_assert(sizeof(FG_SHADER_BLOB) <= sizeof(syms->shader_code),
+                       "FG_SHADER_BLOB exceeds fg_rt_syms.shader_code");
+        syms->shader_size = (uint32_t)sizeof(FG_SHADER_BLOB);
+        memcpy(syms->shader_code, FG_SHADER_BLOB, sizeof(FG_SHADER_BLOB));
+        logmsg("OK", "fg_rt: loaded PS5 Oberon gfx1013 MCFG shader (%u B, %ux%u)",
+               (unsigned)syms->shader_size, syms->out_w, syms->out_h);
+    }
+    fg_fill_syms_tables(syms);
+    return 1;
+}
+
+int fg_build_syms(uint32_t pid, uint64_t base, uint32_t output_res, struct fg_rt_syms *syms) {
+    uint32_t vo_h = 0;
+    fg_syms_init(syms, base, output_res);
+    if (kernel_dynlib_handle((pid_t)pid, "libSceVideoOut.sprx", &vo_h) != 0 || vo_h == 0)
+        return 0;
+    fg_syms_videoout(pid, vo_h, syms);
+    return fg_syms_rest(pid, base, syms);
+}
+
+const uint8_t *fg_runtime_blob(size_t *len) {
+    *len = sizeof(FG_RUNTIME_BLOB);
+    return FG_RUNTIME_BLOB;
+}
+
 int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already, uint32_t output_res) {
     const struct vt_build_profile *prof = vt_profile_get();
     struct fg_rt_syms syms;
@@ -719,40 +813,21 @@ int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already, u
     uint8_t cur_syms[sizeof(syms)];
     uint8_t blob[sizeof(FG_RUNTIME_BLOB)];
     uint8_t cur_blob[sizeof(FG_RUNTIME_BLOB)];
-    uint32_t vo_h = 0, kern_h = 0;
+    uint32_t vo_h = 0;
     size_t magic_off = (size_t)-1;
     uint64_t cave_va = 0;
     uint64_t cur_reg = 0, cur_flip = 0, cur_fst = 0;
     unsigned tries;
     int unfreezed = 0, sym_st;
-    uint32_t out_w = (output_res == 1440u) ? 2560u : ((output_res == 1080u) ? 1920u : 3840u);
-    uint32_t out_h = (output_res == 1440u) ? 1440u : ((output_res == 1080u) ? 1080u : 2160u);
 
     g_fg_cave_va = 0ull;
     g_fg_pad_hooked = 0;
-    memset(&syms, 0, sizeof(syms));
-    syms.magic = FG_CTX_MAGIC;
-    syms.flags = 15u; /* bit0: buf2, bit1: dma, bit2: pace, bit3: RDNA2 CS blend */
-    /* Store exact fg_rt_ctx VA in syms.base (XOM-safe multi-build addressing). */
-    syms.base = base + prof->fg_rt_ctx_rva;
-    syms.fn_taa2u_exec = base + prof->taa2u_exec_rva;
-    syms.fn_pssr_exec = base + prof->pssr_exec_rva;
-    syms.out_w = out_w;
-    syms.out_h = out_h;
-    syms.inv_out_w_bits = float_bits(1.0f / (float)out_w);
-    syms.inv_out_h_bits = float_bits(1.0f / (float)out_h);
-    syms.half_out_w_bits = float_bits(0.5f * (float)out_w);
-    syms.half_out_h_bits = float_bits(0.5f * (float)out_h);
-    syms.tsc_khz = (uint32_t)(sceKernelGetTscFrequency() / 1000ull);
+    fg_syms_init(&syms, base, output_res);
 
     for (tries = 0; tries < FORCE120_SYM_TRIES; tries++) {
         vo_h = 0;
         if (kernel_dynlib_handle((pid_t)pid, "libSceVideoOut.sprx", &vo_h) == 0 && vo_h != 0) {
-            syms.fn_reg_bufs2 = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutRegisterBuffers2");
-            syms.fn_submit_flip = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutSubmitFlip");
-            syms.fn_get_flip_st = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutGetFlipStatus");
-            syms.fn_set_flip_rate = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutSetFlipRate");
-            syms.fn_unreg_bufs = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutUnregisterBuffers");
+            fg_syms_videoout(pid, vo_h, &syms);
             if (syms.fn_reg_bufs2 && syms.fn_submit_flip && syms.fn_get_flip_st &&
                 !proc_read(pid, base + prof->vo_reg_bufs2_got_rva, (uint8_t *)&cur_reg, 8) &&
                 !proc_read(pid, base + prof->vo_submit_flip_got_rva, (uint8_t *)&cur_flip, 8) &&
@@ -820,48 +895,8 @@ int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already, u
         return 0;
     }
 
-    if (kernel_dynlib_handle((pid_t)pid, "libkernel.sprx", &kern_h) == 0 && kern_h != 0) {
-        syms.fn_alloc_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelAllocateDirectMemory");
-        syms.fn_map_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelMapDirectMemory");
-        syms.fn_dmem_size = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetDirectMemorySize");
-        syms.fn_proc_time_us = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetProcessTime");
-        syms.fn_pth_create = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "scePthreadCreate");
-        syms.fn_usleep = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelUsleep");
-        memcpy(syms.thr_name, "fg_pace", 8);
-    }
-    {
-        uint32_t pad_h = 0;
-        if (kernel_dynlib_handle((pid_t)pid, "libScePad.sprx", &pad_h) == 0 && pad_h != 0)
-            syms.fn_pad_read_state = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, pad_h, "scePadReadState");
-    }
-    if (proc_read(pid, base + prof->agc_compute_got_rva, (uint8_t *)&syms.fn_agc_compute, 8) ||
-        proc_read(pid, base + prof->agc_submit_dcb_got_rva, (uint8_t *)&syms.fn_submit_dcb, 8)) {
-        logmsg("WARN", "fg_rt: failed to read AGC GOT slots");
+    if (!fg_syms_rest(pid, base, &syms))
         return 0;
-    }
-    if (!verify_agc_driver_addrs(pid, syms.fn_agc_compute, syms.fn_submit_dcb)) {
-        logmsg("WARN", "fg_rt: AGC GOT slots (compute=0x%llx dcb=0x%llx) failed libSceAgcDriver check",
-               (unsigned long long)syms.fn_agc_compute, (unsigned long long)syms.fn_submit_dcb);
-        return 0;
-    }
-    {
-        uint32_t agc_h = 0;
-        if (kernel_dynlib_handle((pid_t)pid, "libSceAgc.sprx", &agc_h) == 0 && agc_h != 0) {
-            syms.fn_dcb_set_flip = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, agc_h, "sceAgcDcbSetFlip");
-            if (!syms.fn_dcb_set_flip)
-                syms.fn_dcb_set_flip = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, agc_h, "sceAgcAcbSetFlip");
-        }
-    }
-    {
-#include "fg_shader_blob.h"
-        _Static_assert(sizeof(FG_SHADER_BLOB) <= sizeof(syms.shader_code),
-                       "FG_SHADER_BLOB exceeds fg_rt_syms.shader_code");
-        syms.shader_size = (uint32_t)sizeof(FG_SHADER_BLOB);
-        memcpy(syms.shader_code, FG_SHADER_BLOB, sizeof(FG_SHADER_BLOB));
-        logmsg("OK", "fg_rt: loaded PS5 Oberon gfx1013 MCFG shader (%u B, %ux%u)",
-               (unsigned)syms.shader_size, out_w, out_h);
-    }
-    fg_fill_syms_tables(&syms);
     logmsg("INFO", "fg_rt: syms alloc=0x%llx map=0x%llx dsz=0x%llx time=0x%llx agc=0x%llx blob=%u B",
            (unsigned long long)syms.fn_alloc_dmem, (unsigned long long)syms.fn_map_dmem,
            (unsigned long long)syms.fn_dmem_size, (unsigned long long)syms.fn_proc_time_us,

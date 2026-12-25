@@ -38,6 +38,7 @@
 #include <unistd.h>
 #include "fg_runtime.h"
 #include "build_profile.h"
+#include "data_fg.h"
 #include "skip_intro.h"
 #include "patch_data.h"
 #include "proc_io.h"
@@ -49,6 +50,8 @@
 
 #ifndef HOST_TEST
 #include <sys/syscall.h>
+#include <sys/user.h>
+#include "data_mem.h"
 #include "lfc_host.h"
 #include "vt_bridge.h"
 #include <ps5/kernel.h>
@@ -57,7 +60,7 @@ extern int vt_bridge_pause120_active(void);
 static inline int vt_bridge_pause120_active(void) { return 0; }
 #endif
 
-#define TOOL_VERSION "2.4.3b"
+#define TOOL_VERSION "2.4.3b-fg1"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -68,6 +71,15 @@ static inline int vt_bridge_pause120_active(void) { return 0; }
 #endif
 #define LOG_PATH  LOG_DIR "/vicetuner.log"
 #define CONF_PATH LOG_DIR "/config.txt"
+
+/* Data-only Frame Generation (data_fg.h) */
+#define DATA_FG_FW         0x14000000u
+#define DATA_FG_DETECT_MS  6000u
+#define DATA_FG_LAUNCH_MS  20000u  /* from the game showing up to all hooks being set */
+#define DATA_FG_SETFLIP_MS 3000u   /* the game links SetFlip a little after the rest */
+/* Left behind by a data-only session: the 64 MB have to be reserved at the next launch
+ * before the kind of copy can be known. */
+#define DATA_FG_MARK       LOG_DIR "/data_only"
 
 #define LOCK_PORT 47961 /* loopback UDP port held as a single-instance lock */
 
@@ -463,7 +475,9 @@ static int verify_gtavi_xom_vtables(uint32_t pid, uint64_t base) {
                                        (uint8_t *)&vt1, sizeof(vt1));
             if (r0 != 0 || r1 != 0)
                 continue;
-            if (vt0 == base + prof->taa2u_exec_rva &&
+            /* The first slot may already hold our own data-only Frame Generation hook. */
+            if ((vt0 == base + prof->taa2u_exec_rva ||
+                 (vt0 != 0ull && vt0 == data_fg_exec_va(prof, base))) &&
                 vt1 == base + prof->pssr_exec_rva) {
                 vt_profile_set(prof);
                 return 1;
@@ -1179,8 +1193,19 @@ static uint32_t g_active_pid = 0;
 static uint64_t g_active_base = 0;
 static int      g_xom_mode = 0;
 
+/* Generating 30 -> 60 in data-only mode only works while the game itself stays at 30. */
+static int data_fg_caps_30(void) {
+#ifndef HOST_TEST
+    return data_fg_holds_30();
+#else
+    return 0;
+#endif
+}
+
 static void sync_from_vt_config(const struct vt_config *c) {
     g_cfg = *c;
+    if (data_fg_caps_30() && g_cfg.fps > 30u)
+        g_cfg.fps = 30u;
     if (!g_xom_mode && g_cfg.fg == 1u && g_cfg.refresh_hz == REFRESH_HZ_60 && g_cfg.fps > 30u) {
         logmsg("INFO", "fg=1 with refresh_hz=60: clamping base fps %u -> 30 for 30->60 FrameGen",
                g_cfg.fps);
@@ -1189,6 +1214,8 @@ static void sync_from_vt_config(const struct vt_config *c) {
 }
 
 #ifndef HOST_TEST
+static int g_is_pro = 0;
+static int g_xom_mark = 0;       /* DATA_FG_MARK exists: the last session was data-only */
 static int g_lfc_ready = 0;      /* VRR LFC may go into the running game (see start_lfc) */
 
 /* VRR LFC (lfc=1) holds the flip rate only in sessions where FrameGen runtime
@@ -1440,8 +1467,17 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
         g_xom_mode = 1;
 #ifndef HOST_TEST
-        /* Undo any pre-attach fg=1 + refresh_hz=60 FPS clamp since FrameGen cannot run in XOM (#131). */
+        /* After a payload reload the game may still have our Frame Generation in it. */
+        if (data_fg_status() == DATA_FG_OFF && !data_fg_in_game()) {
+            data_fg_begin(0, 0, 0);
+            data_fg_tick(pid, base, elapsed_ms());
+        }
+        if (data_fg_in_game())
+            proc_restrict_writes_to_data(1);
+        /* Undo any pre-attach fg=1 + refresh_hz=60 FPS clamp: the normal FrameGen cannot run in
+         * XOM (#131). The data-only one, when it is in, keeps the cap at 30 instead. */
         sync_from_vt_config(vt_bridge_config());
+        vt_bridge_set_fps_hold(data_fg_caps_30() ? 30u : 0u);
 #endif
         update_live_globals(pid, base);
 #ifndef HOST_TEST
@@ -1480,9 +1516,19 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
         vt_bridge_set_compat(0, 0, titleid);
         vt_bridge_set_drs_bounds(0u, 0u);
+        {
+            FILE *m = fopen(DATA_FG_MARK, "w");
+            if (m)
+                fclose(m);
+        }
+        if (g_cfg.fg && !g_is_pro && !g_xom_mark) {
+            logmsg("INFO", "data_fg: first data-only session; Frame Generation starts with the next game launch");
+            notify("Frame Generation: close GTA VI and start it once more");
+        }
+        g_xom_mark = 1;
 #endif
-        notify("XOM Data-Only mode (retail XOM): %u FPS, Motion Blur & LOD Scale active. Full mode needs FSELF/dump.",
-               g_cfg.fps);
+        notify("XOM Data-Only mode (retail XOM): %u FPS%s, Motion Blur & LOD Scale active. Full mode needs FSELF/dump.",
+               g_cfg.fps, data_fg_caps_30() ? " + Frame Generation" : "");
         logmsg("OK", "xom: attached in safe Data-Only mode (%s, target %u FPS, mb=%u, lod=%u%%) in %lu ms",
                prof->name, g_cfg.fps, g_cfg.motion_blur,
                g_cfg.lod_scale ? g_cfg.lod_scale : 100u, elapsed_ms() - found_ms);
@@ -1769,8 +1815,92 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     return EXIT_OK;
 }
 
+#ifndef HOST_TEST
+/* 1 = the game's code is execute-only and really unreadable (retail copy on 14.xx), 0 = readable
+ * or unknown. Runs before any freeze: a stopped process would never map its eboot. */
+static int game_code_is_unreadable(uint32_t pid) {
+    const uint32_t rva = vt_profile_by_index(0)->site1_rva;
+    unsigned long until = elapsed_ms() + DATA_FG_DETECT_MS;
+    while (elapsed_ms() < until && proc_alive(pid)) {
+        uint64_t base = 0;
+        uint32_t prot = 0;
+        if (!eboot_base(pid, &base) && proc_region_prot(pid, base + rva, 64u, &prot) == 1) {
+            uint8_t probe[64];
+            int unreadable = (prot & KVME_PROT_EXEC) && !(prot & KVME_PROT_READ) &&
+                             proc_read_checked(pid, base + rva, probe, sizeof(probe)) != 0;
+            logmsg("INFO", "data_fg: game code prot=0x%x, %s", prot, unreadable ? "unreadable" : "readable");
+            return unreadable;
+        }
+        vt_bridge_poll(5);
+    }
+    return 0;
+}
+
+/* Puts Frame Generation into a retail copy while it starts, before the normal session looks at
+ * it: the hooks have to be in before the game registers its display buffers, about 0.7 s after
+ * launch. Returns 1 when the game must not be frozen (its code cannot be patched anyway). */
+static int data_fg_launch(uint32_t pid) {
+    unsigned long until, hooked_ms = 0;
+    uint64_t base = 0;
+    int identified = 0;
+
+    if (!game_code_is_unreadable(pid)) {
+        if (data_mem_status() == DATA_MEM_SET) {
+            remove(DATA_FG_MARK); /* a readable copy: the normal mode finds its own memory */
+            g_xom_mark = 0;
+        }
+        return 0;
+    }
+    proc_restrict_writes_to_data(1); /* until the game exits */
+    data_fg_begin(1, 1, data_mem_status() == DATA_MEM_SET);
+    until = elapsed_ms() + DATA_FG_LAUNCH_MS;
+    while (elapsed_ms() < until && proc_alive(pid)) {
+        if (!identified && !eboot_base(pid, &base) && data_fg_identify(pid, base)) {
+            identified = 1;
+            logmsg("OK", "data_fg: base 0x%llx, build %s", (unsigned long long)base, vt_profile_get()->name);
+        }
+        if (identified)
+            data_fg_tick(pid, base, elapsed_ms());
+        if (data_fg_in_game()) {
+            if (!hooked_ms)
+                hooked_ms = elapsed_ms();
+            if (data_fg_complete() || elapsed_ms() - hooked_ms >= DATA_FG_SETFLIP_MS)
+                break; /* a late SetFlip is still picked up by data_fg_hold() */
+        } else if (data_fg_status() != DATA_FG_WAITING) {
+            break;
+        }
+        vt_bridge_poll(1);
+    }
+    if (data_fg_status() == DATA_FG_WAITING) {
+        logmsg("WARN", "data_fg: the game was not ready in time; Frame Generation stays off");
+        data_fg_begin(0, 1, 0);
+    }
+    ps5_log_flush();
+    return 1;
+}
+
+/* While a data-only session runs. */
+static void data_fg_hold(void) {
+    struct data_fg_stats s;
+    data_fg_tick(g_active_pid, g_active_base, elapsed_ms());
+    data_fg_stats(&s);
+    vt_bridge_set_data_fg((int)data_fg_status(), &s);
+    vt_bridge_set_fps_hold(data_fg_caps_30() ? 30u : 0u);
+}
+#endif
+
+/* Data-only Frame Generation needs 64 MB kept free from the first moment of a launch, before
+ * the kind of copy is known: go by what the last session was. */
+static int wants_data_fg(void) {
+#ifndef HOST_TEST
+    return g_cfg.fg && !g_is_pro && g_xom_mark;
+#else
+    return 0;
+#endif
+}
+
 static int need_fast_poll(void) {
-    return g_heap_pages != 0 || g_cfg.base_highres != 0;
+    return g_heap_pages != 0 || g_cfg.base_highres != 0 || wants_data_fg();
 }
 
 static int need_early_freeze(void) {
@@ -1817,7 +1947,17 @@ int main(void) {
         struct vt_config vcfg;
         char vt_url[96] = "";
         vt_bridge_init(&vio, &vcfg, vt_url, sizeof(vt_url));
-        vt_bridge_set_sysinfo(detect_ps5_pro(), kernel_get_fw_version());
+        g_is_pro = detect_ps5_pro();
+        vt_bridge_set_sysinfo(g_is_pro, kernel_get_fw_version());
+        g_xom_mark = (kernel_get_fw_version() & 0xffff0000u) >= DATA_FG_FW &&
+                     access(DATA_FG_MARK, F_OK) == 0;
+        if (access(DATA_FG_GUARD, F_OK) == 0) {
+            remove(DATA_FG_GUARD);
+            vt_bridge_turn_off_fg();
+            vcfg = *vt_bridge_config();
+            logmsg("WARN", "data_fg: the last set-up never finished; Frame Generation switched off");
+            notify("Frame Generation froze last time and was switched off");
+        }
         sync_from_vt_config(&vcfg);
         if (vt_url[0])
             notify_raw("ViceTuner v%s\nReady at %s", TOOL_VERSION, vt_url);
@@ -1845,6 +1985,8 @@ int main(void) {
             if (kill((pid_t)patched_pid, 0) == 0) {
 #ifndef HOST_TEST
                 vt_bridge_poll(50);
+                if (g_xom_mode)
+                    data_fg_hold();
 #else
                 usleep(IDLE_POLL_USEC);
 #endif
@@ -1857,6 +1999,9 @@ int main(void) {
             g_xom_mode = 0;
 #ifndef HOST_TEST
             g_lfc_ready = 0;
+            proc_restrict_writes_to_data(0);
+            data_fg_begin(0, 1, 0);
+            data_mem_reset();
             vt_bridge_detach();
 #endif
             skipped_n = 0;
@@ -1886,6 +2031,18 @@ int main(void) {
         if (pid) {
             int freeze_req;
             int frozen = 0;
+#ifndef HOST_TEST
+            int new_launch = pid != failed_pid && !(first_session && poll == 0);
+            /* First thing after the game appears: its heaps are created within a moment. */
+            if (pid != failed_pid) {
+                proc_restrict_writes_to_data(0);
+                data_fg_begin(0, 1, 0);
+                data_mem_reset();
+                if (new_launch && !g_is_pro &&
+                    (kernel_get_fw_version() & 0xffff0000u) >= DATA_FG_FW)
+                    data_mem_launch(pid, wants_data_fg());
+            }
+#endif
             if (!first_session) {
 #ifndef HOST_TEST
                 vt_bridge_reload_config();
@@ -1901,6 +2058,8 @@ int main(void) {
             /* Freeze GTAVI before boot-time heap/settings init; always resumed below. */
             freeze_req = need_early_freeze();
 #ifndef HOST_TEST
+            if (new_launch && wants_data_fg() && data_fg_launch(pid))
+                freeze_req = 0;
             /* On backported firmware (< 12.00, e.g. 10.01 with ShadowMount/kstuff),
              * let rtld / FSELF loader finish early process init (~400 ms) before
              * sending SIGSTOP + DMAP writes (still well before graphics/VideoOut init). */

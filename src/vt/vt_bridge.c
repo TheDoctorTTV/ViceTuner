@@ -1,4 +1,5 @@
 /* vt_bridge.c -- ViceTuner live modules & HTTP Web UI bridge. */
+#include "data_fg.h"
 #include "offsets.h"
 #include "build_profile.h"
 #include "vt_bridge.h"
@@ -396,6 +397,12 @@ static void xom_apply_lod_now(struct vt_state *st) {
     }
 }
 
+/* The FPS cap this mode holds: the setting, or lower while Frame Generation needs it. */
+static uint32_t xom_fps_target(const struct vt_state *st) {
+    uint32_t fps = st->cfg.fps ? st->cfg.fps : 60u;
+    return (st->fps_hold && fps > st->fps_hold) ? st->fps_hold : fps;
+}
+
 /* Safe XOM Data-Only keepalive (FW 14.xx retail without kstuff):
  * Touches ONLY verified rw- data globals (never .text or executable caves).
  * Re-applies FPS target, fwTimer 1.0x floor, Motion Blur, and LOD Scale when
@@ -429,7 +436,7 @@ static void xom_keepalive_tick(struct vt_state *st) {
 
     xom_apply_lod_now(st);
 
-    want_fps = st->cfg.fps ? st->cfg.fps : 60u;
+    want_fps = xom_fps_target(st);
     want_us = 1000000u / want_fps;
     if (g_io.read_mem(pid, base + prof->g_target_frametime_us_rva, (uint8_t *)&cur_us, 4u) == 0 &&
         cur_us != 0u && cur_us != want_us) {
@@ -555,8 +562,8 @@ static void xom_fps_tick(struct vt_state *st, unsigned long now) {
              * so PS5 Home/Media-Tile suspension never drags LOD down. */
             if ((st->cfg.auto_fps == 40u || st->cfg.auto_fps == 60u) && st->live_fps >= 10.0f) {
                 uint32_t eff_tgt = st->cfg.auto_fps;
-                if (st->cfg.fps > 0u && eff_tgt > st->cfg.fps)
-                    eff_tgt = st->cfg.fps;
+                if (eff_tgt > xom_fps_target(st))
+                    eff_tgt = xom_fps_target(st);
                 float target = (float)eff_tgt;
                 if (st->live_fps < target - 3.0f) {
                     g_high_streak = 0;
@@ -954,7 +961,7 @@ static void xom_gfx_tick(struct vt_state *st, unsigned long now) {
         if (g_io.read_mem(pid, cur_mgr + XOM_GFX_OFF_BUSY, &busy, 1u) != 0 || busy != 0u)
             return; /* busy: retry on next 250 ms tick */
 
-        want_fps = st->cfg.fps ? st->cfg.fps : 60u;
+        want_fps = xom_fps_target(st);
         want_mb  = st->cfg.motion_blur ? 1u : 0u;
         want_lod = (st->cfg.lod_scale > 0u || st->auto_lod < 0.999f)
                        ? xom_effective_lod(st) : 1.0f;
@@ -1422,6 +1429,25 @@ void vt_bridge_attach_ex(uint32_t pid, uint64_t base, int xom_mode) {
     }
 }
 
+void vt_bridge_set_fps_hold(uint32_t fps) {
+    g_st.fps_hold = fps;
+}
+
+void vt_bridge_turn_off_fg(void) {
+    g_st.cfg.fg = 0u;
+    vt_config_save(&g_st.cfg, VT_CONFIG_PATH);
+}
+
+void vt_bridge_set_data_fg(int state, const struct data_fg_stats *s) {
+    g_st.data_fg = state;
+    if (state == 0)
+        return;
+    g_st.fg_reg_state = s->reg_state;
+    g_st.fg_flips     = s->flips;
+    g_st.fg_skips     = s->skips;
+    g_st.fg_avg_dt_us = s->avg_us;
+}
+
 void vt_bridge_attach(uint32_t pid, uint64_t base) {
     vt_bridge_attach_ex(pid, base, 0);
 }
@@ -1432,6 +1458,8 @@ void vt_bridge_detach(void) {
     g_st.game_base     = 0;
     g_st.xom_mode      = 0;
     g_st.xom_applied_lock = 0u;
+    g_st.fps_hold      = 0u;
+    g_st.data_fg       = 0;
     g_st.live_fps      = 0.0f;
     g_st.auto_lod      = 1.00f;
     g_st.fg_flips      = 0u;

@@ -267,7 +267,7 @@ static void handle_client(int cfd, struct vt_state *st) {
             "\"fg_rate\":%u,\"fg_reg_state\":%u,"
             "\"lfc_rate\":%d,\"lfc_changes\":%u,"
             "\"cpu_temp_c\":%d,\"soc_temp_c\":%d,\"is_pro\":%d,"
-            "\"fw_str\":\"%x.%02x\",\"hz120\":%d,\"vrr_on\":%d,\"vrr_min_hz\":%u,\"vrr_max_hz\":%u,\"fg_conflict\":%d,\"xom_mode\":%d,\"xom_lock\":%u,"
+            "\"fw_str\":\"%x.%02x\",\"hz120\":%d,\"vrr_on\":%d,\"vrr_min_hz\":%u,\"vrr_max_hz\":%u,\"fg_conflict\":%d,\"xom_mode\":%d,\"xom_lock\":%u,\"data_fg\":%d,"
             "\"title_id\":\"%s\",\"compat_warn\":\"%s\","
             "\"camera\":%s,\"sliders\":%s,\"config\":%s}",
             VT_VERSION, st->game_attached ? 1 : 0, st->game_pid,
@@ -280,7 +280,7 @@ static void handle_client(int cfd, struct vt_state *st) {
             st->cpu_temp_c, st->soc_temp_c, st->is_pro,
             st->fw_ver >> 24, (st->fw_ver >> 16) & 0xffu,
             st->hz120_active, st->vrr_on, (unsigned)st->vrr_min_hz, (unsigned)st->vrr_max_hz, st->fg_cave_conflict,
-            st->xom_mode ? 1 : 0, (unsigned)st->xom_applied_lock,
+            st->xom_mode ? 1 : 0, (unsigned)st->xom_applied_lock, st->data_fg,
             st->title_id[0] ? st->title_id : "", cwarn,
             cam_json, sl_json, cfg_json);
         if (len > 0) {

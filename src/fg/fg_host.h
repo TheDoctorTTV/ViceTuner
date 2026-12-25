@@ -29,4 +29,12 @@ int      patch_fg_blob_base(uint8_t *blob, size_t len, uint64_t eboot_base,
                             size_t *out_magic_off);
 uint64_t fg_runtime_cave_va(uint32_t pid, uint64_t base);
 
+/* For data-only mode (core/data_fg.c), which places the runtime itself: fills the function
+ * table (0 = something is not loaded yet or not as expected) and hands out the blob. */
+struct fg_rt_syms;
+int            fg_build_syms(uint32_t pid, uint64_t base, uint32_t output_res,
+                             struct fg_rt_syms *syms);
+const uint8_t *fg_runtime_blob(size_t *len);
+uint64_t       fg_setflip_sym(uint32_t pid); /* 0 = libSceAgc is not loaded yet */
+
 #endif /* FG_HOST_H */

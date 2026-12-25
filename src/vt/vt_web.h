@@ -38,6 +38,8 @@ struct vt_state {
     uint16_t              vrr_max_hz;       /* VRR max Hz (e.g. 120) or 0 */
     int                   fg_cave_conflict; /* 1 = .text cave occupied   */
     int                   xom_mode;         /* 1 = execute-only .text (Data-Only) */
+    uint32_t              fps_hold;         /* data-only FPS cap for FrameGen, 0 = none */
+    int                   data_fg;          /* enum data_fg_state (data-only FrameGen) */
     uint8_t               xom_applied_lock; /* live g_applied_framelock in XOM    */
     char                  title_id[16];
     int                   game_attached;

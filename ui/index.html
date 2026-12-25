@@ -205,7 +205,7 @@ details.acc .list{border:0;border-radius:0;background:transparent}
 </nav>
 
 <div class="warn-bar err" id="warnBar"><b>Compatibility warning:</b> Occupied .text cave detected (likely VI-Patch or another GTAVI patch) &mdash; Frame Generation could not attach. Disable other GTAVI patches and restart the game.</div>
-<div class="warn-bar" id="xomBar"><b>XOM Data-Only Mode (retail XOM / no FSELF):</b> Game code (.text) is hardware execute-only on retail copies. <b>FPS Cap, Auto-FPS LOD, Motion Blur, LOD Scale &amp; live FPS telemetry</b> apply automatically; <b>Low Shadows/Reflections/Volumetrics/BVH, Pro PSSR Render Scale &amp; Half-Res RT</b> apply live when toggled in-game (skipped during boot/loading for stability). Base PS5 Render %, Output Res, 120 Hz, FrameGen, LFC, Visuals &amp; FOV require a decrypted FSELF/dump.</div>
+<div class="warn-bar" id="xomBar"><b>XOM Data-Only Mode (retail XOM / no FSELF):</b> Game code (.text) is hardware execute-only on retail copies. <b>FPS Cap, Auto-FPS LOD, Motion Blur, LOD Scale &amp; live FPS telemetry</b> apply automatically; <b>Low Shadows/Reflections/Volumetrics/BVH, Pro PSSR Render Scale &amp; Half-Res RT</b> apply live when toggled in-game (skipped during boot/loading for stability). Base PS5 Render %, Output Res, 120 Hz, LFC, Visuals &amp; FOV require a decrypted FSELF/dump.</div>
 <div class="warn-bar" id="formatBar">Frame Generation is paused because the display buffer format is unsupported.</div>
 <div class="warn-bar" id="compatBar"></div>
 <div class="sys-bar" id="sysBar"><span>Detecting console &amp; display...</span></div>
@@ -335,8 +335,10 @@ const VIS_PRESETS=[
   {id:15,n:'Emerald Cinema',d:'Cool emerald-green film tint &amp; deep shadows',c:'#22c55e'}
 ];
 const XOM_MSG='Requires FSELF/dump (retail XOM)';
+const DATA_FG_TXT={'0':'OFF','1':'Starting','2':'Installed, no frames yet','3':'ON (Smooth 2x)','-1':'Setup failed (see log)','-2':'Too late at launch','-3':'No 64 MB (relaunch GTA)','-4':'Buffers refused','-5':'Setup froze'};
+const dataFgTxt=v=>DATA_FG_TXT[String(v||0)]||'?';
 const QUICK_CFG=[
-  {k:'fg',l:'Frame Generation',s:'Enable before launch (64 MB pool); pause/resume live once active',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:''},
+  {k:'fg',l:'Frame Generation',s:'Enable before launch (64 MB pool); pause/resume live once active',t:'sw',live:1,dis:()=>state.xom_mode&&state.is_pro?XOM_MSG:''},
   {k:'fg_mode',l:'FrameGen Mode',s:'MOTION 2x uses five depth taps and adaptive blending. Smooth 3x requires 120 Hz.',t:'seg',vals:[0,1,3,2],names:['Low-Lat','Smooth 2x','MOTION 2x','Smooth 3x'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
   {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Track HUD edges instead of holding the whole minimap area.',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg && +state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on')},
   {k:'fg_sharpness',l:'GPU RCAS Sharpness',s:'Motion-Aware RCAS (uniform in Smooth 2x; 20-35% recommended)',t:'seg',vals:[0,20,35,50,70],names:['OFF','20%','35%','50%','70%'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
@@ -344,6 +346,7 @@ const QUICK_CFG=[
 ];
 const XOM_QUICK_CFG=[
   {k:'fps',l:'FPS Cap (Live)',s:'Set 60 for unlocked framerate on 60 Hz output, or 30 for stock',t:'seg',vals:[30,40,60],names:['30','40','60'],live:1},
+  {k:'fg',l:'Frame Generation (Next Launch)',s:'Experimental 30 \u2192 60 for base PS5; holds the FPS cap at 30. Takes effect when GTA VI is started again',t:'sw',m:'base',live:1},
   {k:'res_pct',l:'Render Scale % (Live PSSR)',s:'Native PS5 Pro PSSR tiers via CSettingsManager (safe within stock VRAM)',t:'seg',vals:[0,50,60,65],names:['Stock','50%','59%','67%'],m:'pro',live:1},
   {k:'auto_fps',l:'Auto-FPS Dynamic LOD (Live)',s:'Smoothly lowers LOD Scale when live FPS drops below target',t:'seg',vals:[0,40,60],names:['OFF','40','60'],live:1},
   {k:'motion_blur',l:'Motion Blur (Live)',s:'OFF for sharper motion &amp; small GPU savings',t:'sw',live:1},
@@ -363,7 +366,7 @@ const TUN_DISP=[
   {k:'lfc',l:'VRR LFC',s:'Zero-cost flip-rate LFC for 120Hz VRR when FG is OFF',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg&&!state.no_fg?'Not used while Frame Generation is on':(state.vrr_on===0?'PS5 HDMI VRR is OFF':''))}
 ];
 const TUN_FG=[
-  {k:'fg',l:'Frame Generation',s:'Native PS5 Oberon GPU compute shader (enable before launch)',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:''},
+  {k:'fg',l:'Frame Generation',s:'Native PS5 Oberon GPU compute shader (enable before launch)',t:'sw',live:1,dis:()=>state.xom_mode&&state.is_pro?XOM_MSG:''},
   {k:'fg_mode',l:'FG Mode',s:'MOTION 2x uses five depth taps and adaptive blending. Smooth 3x requires 120 Hz.',t:'seg',vals:[0,1,3,2],names:['Low-Lat','Smooth 2x','MOTION 2x','Smooth 3x'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
   {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Track HUD edges instead of holding the whole minimap area.',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg && +state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on')},
   {k:'atw',l:'DualSense ATW',s:'Right-stick camera prediction in Low-Latency mode (-8 to 12.5 ms)',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
@@ -550,7 +553,7 @@ async function loadDiag(){
       ['Settings Mgr',!d.attached?'Waiting':(d.xom_mode?(d.xom_gfx_rva?('Live (0x'+d.xom_gfx_rva.toString(16)+')'):'Scanning RW...'):'Boot Patch'),!d.attached?'':(d.xom_mode?(d.xom_gfx_rva?'d-ok':'d-warn'):'d-ok')],
       ['Camera FOV',d.xom_mode?'Skipped (XOM)':hkTxt(h.cam_fov),d.xom_mode?'d-warn':hkCls(h.cam_fov)],
       ['Camera Aspect',d.xom_mode?'Skipped (XOM)':hkTxt(h.cam_aspect),d.xom_mode?'d-warn':hkCls(h.cam_aspect)],
-      ['FG Status',d.xom_mode?'Needs FSELF/dump':(d.fg&&d.fg.enabled?(d.fg.flips+' flips / '+d.fg.skips+' skips'):'OFF'),d.xom_mode?'d-warn':(d.fg&&d.fg.enabled?'d-ok':'')],
+      ['FG Status',d.xom_mode?(d.fg&&d.fg.flips>0?(d.fg.flips+' flips / '+d.fg.skips+' skips'):'Not running'):(d.fg&&d.fg.enabled?(d.fg.flips+' flips / '+d.fg.skips+' skips'):'OFF'),d.xom_mode?'d-warn':(d.fg&&d.fg.enabled?'d-ok':'')],
       ['Compat Flags',d.compat_flags?('0x'+d.compat_flags.toString(16)):'Clean',d.compat_flags?'d-warn':'d-ok']
     ];
     document.getElementById('diagGrid').innerHTML=items.map(x=>'<div class="d-item '+x[2]+'">'+x[0]+'<b>'+x[1]+'</b></div>').join('');
@@ -587,10 +590,10 @@ async function loadStatus(full=true){
     const j=await fetch('/api/status').then(r=>r.json());
     document.getElementById('ver').textContent='v'+j.version;
     const badFormat=!!(j.game_attached && j.config && j.config.fg && (j.fg_reg_state & 128));
-    const fgAct=j.game_attached&&j.config&&j.config.fg===1&&(j.fg_reg_state&8)&&!badFormat&&j.fg_flips>0;
+    const fgAct=j.game_attached&&!j.xom_mode&&j.config&&j.config.fg===1&&(j.fg_reg_state&8)&&!badFormat&&j.fg_flips>0;
     const fgMult=(j.config&&j.config.fg_mode===2)?3:2;
     const xom=!!(j.game_attached&&j.xom_mode);
-    document.getElementById('fps').textContent=xom?(j.live_fps>0?(j.live_fps.toFixed(1)+' FPS'):('XOM '+(j.config&&j.config.fps?j.config.fps:60)+' FPS')):(j.live_fps>0?(fgAct?(Math.round(j.live_fps)+' \u2192 '+Math.round(j.live_fps*fgMult)+' FPS'):(j.live_fps.toFixed(1)+' FPS')):'-- FPS');
+    document.getElementById('fps').textContent=xom?(j.live_fps>0?(j.data_fg===3?(Math.round(j.live_fps)+' \u2192 '+Math.round(j.live_fps*2)+' FPS'):(j.live_fps.toFixed(1)+' FPS')):('XOM '+(j.config&&j.config.fps?j.config.fps:60)+' FPS')):(j.live_fps>0?(fgAct?(Math.round(j.live_fps)+' \u2192 '+Math.round(j.live_fps*fgMult)+' FPS'):(j.live_fps.toFixed(1)+' FPS')):'-- FPS');
     const te=document.getElementById('tmp');
     if(j.cpu_temp_c>0){te.style.display='inline-flex';te.innerHTML=j.cpu_temp_c+'&deg;C';}else te.style.display='none';
     document.getElementById('dot').className='dot'+(j.game_attached?' ok':'');
@@ -608,8 +611,8 @@ async function loadStatus(full=true){
     const ftMs=j.fg_avg_dt_us>0?(j.fg_avg_dt_us/1000):(j.live_fps>0?(1000/j.live_fps):0);
     if(ftMs>0){ftHist.push(ftMs);if(ftHist.length>60)ftHist.shift();drawFt();}
     document.getElementById('formatBar').classList.toggle('show',badFormat);
-    const fgLbl=xom?'Needs FSELF/dump':(badFormat?'Inactive':j.config&&j.config.fg?j.config.fg_mode===3?'ON (MOTION 2x)':(j.config.fg_mode===2?'ON (Smooth 3x)':(j.config.fg_mode===1?'ON (Smooth 2x)':'ON (Low-Latency)')):'OFF');
-    document.getElementById('infoTxt').innerHTML=xom?('<span>Mode: <b>XOM Data-Only</b> &middot; FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; Target: <b>'+(j.config&&j.config.fps?j.config.fps:60)+' FPS</b> &middot; Game Lock: <b>'+(j.xom_lock||'--')+'</b> &middot; Motion Blur: <b>'+(j.config&&j.config.motion_blur?'ON':'OFF')+'</b></span>'):('<span>FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; FG: <b>'+fgLbl+'</b> &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b>'+(j.lfc_rate>=0?' &middot; LFC: <b>rate '+j.lfc_rate+'</b> ('+(j.lfc_changes||0)+')':'')+'</span>'+(j.drs_pct>0?'<span>Scale: <b>'+j.drs_pct+'%</b></span>':''));
+    const fgLbl=xom?dataFgTxt(j.data_fg):(badFormat?'Inactive':j.config&&j.config.fg?j.config.fg_mode===3?'ON (MOTION 2x)':(j.config.fg_mode===2?'ON (Smooth 3x)':(j.config.fg_mode===1?'ON (Smooth 2x)':'ON (Low-Latency)')):'OFF');
+    document.getElementById('infoTxt').innerHTML=xom?('<span>Mode: <b>XOM Data-Only</b> &middot; FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; Target: <b>'+(j.data_fg>0?30:(j.config&&j.config.fps?j.config.fps:60))+' FPS</b> &middot; FG: <b>'+fgLbl+'</b>'+(j.data_fg>0?' &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b>':'')+' &middot; Game Lock: <b>'+(j.xom_lock||'--')+'</b> &middot; Motion Blur: <b>'+(j.config&&j.config.motion_blur?'ON':'OFF')+'</b></span>'):('<span>FrameTime: <b>'+(ftMs>0?ftMs.toFixed(1)+' ms':'--')+'</b> &middot; FG: <b>'+fgLbl+'</b> &middot; Flips: <b>'+(j.fg_flips||0)+'</b> &middot; Skips: <b>'+(j.fg_skips||0)+'</b>'+(j.lfc_rate>=0?' &middot; LFC: <b>rate '+j.lfc_rate+'</b> ('+(j.lfc_changes||0)+')':'')+'</span>'+(j.drs_pct>0?'<span>Scale: <b>'+j.drs_pct+'%</b></span>':''));
     const noFg=j.game_attached&&!j.fg_reg_state?1:0;
     const vrrOn=typeof j.vrr_on==='number'?j.vrr_on:-1;
     const xomN=xom?1:0;

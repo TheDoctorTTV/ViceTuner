@@ -231,12 +231,175 @@ int proc_read(uint32_t pid, uint64_t addr, uint8_t *out, uint32_t len) {
 #endif
 }
 
+/* mdbg_copyout() can report success without copying anything on 14.xx, so read
+ * twice over different fill bytes: only memory that was really copied agrees. */
+int proc_read_verified(uint32_t pid, uint64_t addr, void *out, uint32_t len) {
+    uint8_t a[8], b[8];
+    if (len > sizeof(a))
+        return -1;
+    memset(a, 0xa5, sizeof(a));
+    memset(b, 0x5a, sizeof(b));
+    if (proc_read(pid, addr, a, len) || proc_read(pid, addr, b, len) ||
+        memcmp(a, b, len) != 0)
+        return -1;
+    memcpy(out, a, len);
+    return 0;
+}
+
+int proc_region_prot(uint32_t pid, uint64_t addr, uint32_t len, uint32_t *prot) {
+#ifndef HOST_TEST
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, (int)pid };
+    size_t sz = 0;
+    uint8_t *buf, *ptr;
+    int found = 0;
+
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) != 0 || sz == 0)
+        return -1;
+    sz += sz / 4u + 4096u;
+    buf = (uint8_t *)malloc(sz);
+    if (!buf)
+        return -1;
+    if (sysctl(mib, 4, buf, &sz, NULL, 0) != 0) {
+        free(buf);
+        return -1;
+    }
+    for (ptr = buf; ptr + offsetof(struct kinfo_vmentry, kve_path) <= buf + sz;) {
+        struct kinfo_vmentry *kv = (struct kinfo_vmentry *)ptr;
+        if (kv->kve_structsize <= 0 || ptr + (size_t)kv->kve_structsize > buf + sz)
+            break;
+        ptr += (size_t)kv->kve_structsize;
+        if (addr >= kv->kve_start && addr + len <= kv->kve_end) {
+            *prot = (uint32_t)kv->kve_protection;
+            found = 1;
+            break;
+        }
+    }
+    free(buf);
+    return found;
+#else
+    (void)pid; (void)addr; (void)len; (void)prot;
+    return -1;
+#endif
+}
+
+int proc_map_prot(uint32_t pid, uint64_t addr, uint32_t len) {
+#ifndef HOST_TEST
+    return kernel_get_vmem_protection((pid_t)pid, (intptr_t)addr, len);
+#else
+    (void)pid; (void)addr; (void)len;
+    return -1;
+#endif
+}
+
+int proc_set_map_prot(uint32_t pid, uint64_t addr, uint32_t len, int prot) {
+#ifndef HOST_TEST
+    return kernel_set_vmem_protection((pid_t)pid, (intptr_t)addr, len, prot);
+#else
+    (void)pid; (void)addr; (void)len; (void)prot;
+    return -1;
+#endif
+}
+
+uint64_t proc_libkernel_sym(uint32_t pid, const char *name) {
+#ifndef HOST_TEST
+    uint32_t h = 0;
+    if (kernel_dynlib_handle((pid_t)pid, "libkernel.sprx", &h) || !h)
+        return 0;
+    return (uint64_t)kernel_dynlib_dlsym((pid_t)pid, h, name);
+#else
+    (void)pid; (void)name;
+    return 0;
+#endif
+}
+
+int proc_alive(uint32_t pid) {
+#ifndef HOST_TEST
+    return kill((pid_t)pid, 0) == 0;
+#else
+    (void)pid;
+    return 0;
+#endif
+}
+
+int proc_pause(uint32_t pid, int stop) {
+#ifndef HOST_TEST
+    if (kill((pid_t)pid, stop ? SIGSTOP : SIGCONT))
+        return -1;
+    if (stop)
+        usleep(5000); /* let every thread reach the stop */
+    return 0;
+#else
+    (void)pid; (void)stop;
+    return -1;
+#endif
+}
+
+#ifndef HOST_TEST
+static int g_data_writes_only;
+#endif
+
+static volatile int g_writes_blocked;
+
+void proc_block_writes(int on) {
+    g_writes_blocked = on;
+}
+
+void proc_restrict_writes_to_data(int on) {
+#ifndef HOST_TEST
+    g_data_writes_only = on;
+    ptwalk_require_nx(on);
+#else
+    (void)on;
+#endif
+}
+
+int proc_write_rodata(uint32_t pid, uint64_t addr, const uint8_t *data, uint32_t len) {
+#ifndef HOST_TEST
+    uint32_t prot = 0;
+    int rc;
+    if (g_writes_blocked)
+        return -1;
+    if (proc_region_prot(pid, addr, len, &prot) != 1 || !(prot & KVME_PROT_READ) ||
+        (prot & KVME_PROT_EXEC)) {
+        logmsg("WARN", "write guard: refused read-only write to 0x%llx (prot=0x%x)",
+               (unsigned long long)addr, prot);
+        return -1;
+    }
+    ptwalk_require_nx(1);
+    rc = ptwalk_write(pid, addr, data, len);
+    ptwalk_require_nx(g_data_writes_only);
+    if (rc != PTWALK_OK)
+        logmsg("WARN", "write guard: read-only write failed (rc %d, prot=0x%x)", rc, prot);
+    return rc == PTWALK_OK ? 0 : -1;
+#else
+    (void)pid; (void)addr; (void)data; (void)len;
+    return -1;
+#endif
+}
+
 int proc_write(uint32_t pid, uint64_t addr, const uint8_t *data, uint32_t len) {
 #ifndef HOST_TEST
+    if (g_writes_blocked)
+        return -1;
+    if (g_data_writes_only) {
+        uint32_t prot = 0;
+        if (proc_region_prot(pid, addr, len, &prot) != 1 ||
+            (prot & (KVME_PROT_READ | KVME_PROT_WRITE)) != (KVME_PROT_READ | KVME_PROT_WRITE) ||
+            (prot & KVME_PROT_EXEC)) {
+            logmsg("WARN", "write guard: refused 0x%llx (prot=0x%x)",
+                   (unsigned long long)addr, prot);
+            return -1;
+        }
+    }
     if ((kernel_get_fw_version() & 0xffff0000u) >= 0x08400000u) {
         int rc = ptwalk_write(pid, addr, data, len);
         if (rc == PTWALK_OK)
             return 0;
+        if (rc == PTWALK_REFUSED) {
+            logmsg("WARN", "write guard: refused 0x%llx (executable page)",
+                   (unsigned long long)addr);
+            return -1;
+        }
         logmsg("WARN", "DMAP write failed (rc %d), trying mdbg", rc);
     }
     return mdbg_copyin((pid_t)pid, data, (intptr_t)addr, len) ? -1 : 0;

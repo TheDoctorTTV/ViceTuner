@@ -60,6 +60,12 @@ void vt_bridge_attach(uint32_t pid, uint64_t base);
 void vt_bridge_attach_ex(uint32_t pid, uint64_t base, int xom_mode);
 void vt_bridge_set_xom_fps_scan(uint32_t lo_rva, uint32_t hi_rva);
 int  vt_bridge_xom_active(void);
+/* Data-only Frame Generation (data_fg.h): cap the data-only FPS target (0 = no cap), show its
+ * state on the dashboard, and switch the setting off after a set-up that never finished. */
+struct data_fg_stats;
+void vt_bridge_set_fps_hold(uint32_t fps);
+void vt_bridge_set_data_fg(int state, const struct data_fg_stats *s);
+void vt_bridge_turn_off_fg(void);
 void vt_bridge_detach(void);
 void vt_bridge_poll(int timeout_ms);
 void vt_bridge_shutdown(void);

@@ -146,6 +146,23 @@ vtable slots — to the generator's functions. Every redirect is an ordinary
 `rw-`/`r--` data write that passes the §4 rail. This is the §3 technique applied to
 the whole present path.
 
+**Where the code lives and how it becomes executable** (`src/core/data_fg.c`). The code
+does *not* run from the 64 MB block; that holds the frame buffers and scratch data. It
+runs from an unused 16 KB page of GTA's own `.bss`, with its function table in the page
+before it:
+
+1. After the `.bss` wipe, write the runtime and a few small stubs to the page while it is
+   still plain `rw-` data, so the §4 rail allows it.
+2. Set the mapping to `rwx` with the SDK's `kernel_set_vmem_protection`.
+3. Point a few busy import slots (`scePthreadMutexLock` and others) at the stubs. GTA then
+   runs a `ret` in every 4 KB of the page, which makes those pages executable (47–71 ms).
+4. Put the import slots and the `rw-` protection back. The pages stay executable.
+5. Install the real hooks. Never read the code page again (§5).
+
+The 64 MB is freed by shrinking one entry in GTA's heap table the moment the process
+appears (`src/core/data_mem.c`). That is before the kind of copy is known, so it goes by
+whether the *last* session was data-only: the first launch ever has to be repeated once.
+
 **Seven hooks** make a working generator:
 
 - GTA registers its two display buffers once, early in launch. The generator must be
@@ -200,9 +217,10 @@ is worth rebuilding before guessing at timing again.
    without re-running that check, and retry every 0.5 s until GTA has linked it.
 4. **Large single writes froze the payload** — 1 KB chunks (§5).
 
-### 6.4 The generator itself (already good)
+### 6.4 The generator itself
 
-The compute shader is **not** the problem. `src/fg/fg_blend.s` is a native PS5 Oberon
+The compute shader works, but its fallback for rejected pixels is the main suspect in
+§6.6. `src/fg/fg_blend.s` is a native PS5 Oberon
 (gfx1013) shader that does *Forward MCFG (N+0.5)*: it **warps only the latest real
 frame forward by +0.5× its motion vectors**, with disocclusion handling and a HUD
 guard, for zero double-image ghosting. It reads a velocity (RG16F) and depth (R32F)
@@ -227,26 +245,31 @@ errors in that clip. GTA's own FPS counter still reads 30 (that's what GTA rende
 and input latency still feels like 30 — generated frames smooth motion, they don't
 make the game respond faster.
 
-### 6.6 The unsolved problem: feeding correct motion vectors
+### 6.6 The unsolved problem: broken-up frames during camera turns
 
 During camera turns, **every second frame — the generated one — breaks up, while the
-real frames stay clean.** Capturing 12 consecutive frames made it obvious. The shader
-is fine and motion-vector-aware (§6.4), so this is **not** a timing or blend-naivety
-problem: in data-only mode we could not reliably hand the shader the **correct,
-current velocity and depth buffers.** When the camera turns, motion-vector magnitude
-is large, and a stale or mismatched MV/depth descriptor warps the frame into garbage.
+real frames stay clean.** Capturing 12 consecutive frames made it obvious, so this is not
+a timing problem.
 
-Upstream's exec-cave version wires those descriptors from *inside* GTA's render
-pipeline (code). The data-only path must instead **capture the velocity/depth buffer
-descriptors via the pointer redirects it already places** — the TAA2U/PSSR Execute
-slot (§2) sees the MV + depth buffers each frame, since the game's own upscaler
-consumes them. Making that capture correct on every frame, without a code hook, is
-the open research question. It has not been proven impossible; it has not yet been
-tried with the Execute-slot descriptor capture.
+> **Correction.** This section used to blame stale velocity/depth descriptors, and said
+> capturing them at the upscaler Execute slot had not been tried. The runtime already does
+> that: `run_upscaler_frame()` in `fg_runtime.c` copies both descriptors on every
+> TAA2U/PSSR Execute call, and the data-only install hooks that slot. Whether the captured
+> descriptors are right in data-only mode has not been measured.
 
-Of the four techniques real frame generators use to avoid this artifact — motion
-vectors, depth, disocclusion handling and a HUD/UI guard — our shader already does
-three; the missing link is correct MV feeding under a data-only install.
+What the captured frames showed is torn blocks around trees, buildings and vehicles. The
+leading explanation, not yet proven, is the shader's fallback: where it rejects a warped
+pixel it copies the newest real frame *without moving it*, so while the camera turns that
+patch lands in the wrong place. Motion blur probably makes it worse, because the blur is
+not part of the motion data. Normal-mode users report similar ghosting at 30→60, which
+also points away from the data-only install.
+
+To try, cheapest first:
+
+1. Motion blur off, then the MOTION 2x mode (`fg_mode=3`).
+2. Log the captured velocity/depth descriptors while turning, to rule them in or out.
+3. Replace the unmoved-copy fallback: give uncovered areas the background's motion and
+   take them from whichever real frame shows that spot (what ps5-fgng does; GPL-3.0).
 
 ### 6.7 The photosensitivity rule
 
@@ -260,8 +283,9 @@ before it is presented** — generated frames included.
 
 ## 7. Status and the one open problem
 
-A working 30→60 frame generator runs on a retail XOM copy with no code cave. The one
-thing between it and a shippable feature is **correct motion-vector feeding during
-camera motion** (§6.6). Solving that — most likely by capturing the velocity/depth
-descriptors at the upscaler Execute-slot redirect — is the next problem on the
-`fg-dataonly` branch.
+A 30→60 frame generator ran on a retail XOM copy with no code cave (build
+`2.4.2-fw14.16`). That code has been recovered and ported to v2.4.3b as `2.4.3b-fg1`; **the
+port has not been built or run yet.** It installs before the normal data-only session starts,
+which then accepts the hooked upscaler slot and holds the FPS cap at 30.
+
+What is left before it could ship is the breakup during camera turns (§6.6).

@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'TheDoctorTTV/ViceTuner'
+    if: github.repository_owner == 'TheDoctorTTV'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

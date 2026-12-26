@@ -78,10 +78,10 @@ fg_blend_main:
     /* Enhanced MOTION: compare screen-space RGB strokes across frames.
      * Sample two pixels away along each axis inside the same 8x8 tile.
      * XOR keeps both taps in bounds for every supported resolution.
-     * A stable edge marks only this pixel static, never its whole box. */
+     * A stable edge marks only this pixel static, never its whole box.
+     * The minimap box stays: a turning map has no stable edges to find. */
     s_bitcmp1_b32 s41, 20
     s_cbranch_scc0 .Lstroke_done
-    s_mov_b32 s54, 0                   /* replace minimap box with stroke test */
     s_lshr_b32 s40, s52, 2
     v_cmp_gt_u32 vcc, s40, v3
     s_sub_u32 s43, s55, s40
@@ -625,25 +625,26 @@ fg_blend_main:
     v_cvt_u32_f32 v10, v28              /* xp */
     v_cvt_u32_f32 v11, v29              /* yp */
 
-    /* Guard C: Reject q_curr or q_prev landing inside minimap or center reticle */
+    /* Guard C: a side that lands inside the minimap or center reticle counts as out of
+     * bounds, so the other side can still fill the pixel. */
     v_cmp_gt_u32_e64 s[46:47], s54, v12 /* xc < hud_mm_x */
     v_cmp_lt_u32_e64 s[48:49], s55, v13 /* yc > hud_mm_y */
     s_and_b64 s[46:47], s[46:47], s[48:49]
+    s_or_b64 s[2:3], s[2:3], s[46:47]
     v_cmp_gt_u32_e64 s[48:49], s54, v10 /* xp < hud_mm_x */
     v_cmp_lt_u32_e64 s[50:51], s55, v11 /* yp > hud_mm_y */
     s_and_b64 s[48:49], s[48:49], s[50:51]
-    s_or_b64 s[46:47], s[46:47], s[48:49]
+    s_or_b64 s[60:61], s[60:61], s[48:49]
     v_sub_nc_u32 v26, v12, s62
     v_sub_nc_u32 v27, v13, s63
     v_max_u32 v26, v26, v27
     v_cmp_gt_u32_e64 s[48:49], 48, v26
-    s_or_b64 s[46:47], s[46:47], s[48:49]
+    s_or_b64 s[2:3], s[2:3], s[48:49]
     v_sub_nc_u32 v26, v10, s62
     v_sub_nc_u32 v27, v11, s63
     v_max_u32 v26, v26, v27
     v_cmp_gt_u32_e64 s[48:49], 48, v26
-    s_or_b64 s[46:47], s[46:47], s[48:49]
-    s_andn2_b64 vcc, vcc, s[46:47]
+    s_or_b64 s[60:61], s[60:61], s[48:49]
 
     /* Guard A (Velocity Consistency) + Dual Depth Disocclusion Guard at q_curr & q_prev */
     v_cvt_f32_u32 v28, v12
@@ -660,8 +661,8 @@ fg_blend_main:
     v_cvt_u32_f32 v26, v26
     v_cvt_u32_f32 v27, v27
     image_load v[24:25], v[26:27], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc /* vel(q_prev) */
-    s_andn2_b64 s[50:51], vcc, s[60:61] /* prev_ok = (motion>=0.25 & !GuardC) & !oob_prev */
-    s_andn2_b64 vcc,      vcc, s[2:3]   /* curr_ok = (motion>=0.25 & !GuardC) & !oob_curr */
+    s_andn2_b64 s[50:51], vcc, s[60:61] /* prev_ok = motion>=0.25 & !(oob_prev | GuardC) */
+    s_andn2_b64 vcc,      vcc, s[2:3]   /* curr_ok = motion>=0.25 & !(oob_curr | GuardC) */
     s_mov_b64 s[64:65], vcc             /* curr_soft: may be moved if both strict checks fail */
     s_cmp_eq_u32 s42, 0
     s_cbranch_scc1 .Lbidi_no_dep_ld
@@ -693,12 +694,16 @@ fg_blend_main:
 
     /* Depth Disocclusion Guard (reversed-Z, tighter 1.22 ratio + cross-check):
      * 1) depth(q_curr) vs depth(p) -> vcc (rejects curr disocclusion -> curr(p))
-     * 2) depth(q_prev) vs depth(p) AND depth(q_curr) -> s[50:51] (blocks silhouette ghosting!) */
+     * 2) depth(q_prev) vs depth(p) -> s[50:51] (blocks silhouette ghosting!)
+     * Where q moves like p (a quarter of Guard A's tolerance) nothing gets uncovered: a camera
+     * turn moves a pole and the sky behind it together, so another depth is no reason to reject.
+     * The static hold s[58:59] is for shadows lying on a surface: same depth on both sides. */
     s_cmp_eq_u32 s42, 0
     s_cbranch_scc1 .Lbidi_no_dep_chk
     s_load_dwordx8 s[20:27], s[0:1], 0x40 glc dlc /* restore T# out after vmcnt(0) + VALU (hazard-free) */
     s_mov_b32 s40, 0x3f9c28f6           /* 1.22 */
     s_mov_b32 s43, 0x399d4952           /* 0.0003 */
+    v_mul_f32 v27, 0.25, v27            /* max(0.75, 0.045 * |d(p)|) */
     v_mul_f32 v28, s40, v15             /* curr_soft: q_curr must not be nearer than p, or the */
     v_add_f32 v28, s43, v28             /* object in front would be stamped onto the background */
     v_cmp_ge_f32_e64 s[46:47], v28, v31
@@ -708,12 +713,18 @@ fg_blend_main:
     v_mul_f32 v29, s40, v29
     v_add_f32 v29, s43, v29
     v_cmp_ge_f32_e64 s[46:47], v29, v28
+    s_and_b64 s[58:59], s[58:59], s[46:47]
+    v_cmp_ge_f32_e64 s[48:49], v27, v20 /* q_curr moves like p */
+    s_or_b64 s[46:47], s[46:47], s[48:49]
     s_and_b64 vcc, vcc, s[46:47]
     v_max_f32 v28, v15, v23
     v_min_f32 v29, v15, v23
     v_mul_f32 v29, s40, v29
     v_add_f32 v29, s43, v29
     v_cmp_ge_f32_e64 s[46:47], v29, v28 /* prev(p+d) same depth layer as p */
+    s_and_b64 s[58:59], s[58:59], s[46:47]
+    v_cmp_ge_f32_e64 s[48:49], v27, v24 /* q_prev moves like p */
+    s_or_b64 s[46:47], s[46:47], s[48:49]
     s_and_b64 s[50:51], s[50:51], s[46:47]
 .Lbidi_no_dep_chk:
     s_or_b64  s[46:47], vcc, s[64:65]    /* curr_ok | curr_soft */
@@ -923,21 +934,6 @@ fg_blend_main:
     s_andn2_b64 s[60:61], s[60:61], s[50:51] /* & !prev_ok */
     s_or_b64 s[48:49], s[48:49], s[60:61]
     s_and_b64 s[48:49], s[48:49], s[58:59] /* & (diff_p < 0.04f) */
-    /* Focus tint: if the warp imports a yellow highlight absent at the
-     * destination, hold curr(p). A uniform yellow grade cancels out.
-     * Pixel-local, including fade-out after L3+R3 have been released. */
-    s_bitcmp1_b32 s41, 19
-    s_cbranch_scc0 .Ltint_done
-    v_min_f32 v6, v24, v25
-    v_min_f32 v7, v16, v17
-    v_sub_f32 v6, v6, v26
-    v_sub_f32 v7, v7, v18
-    v_max_f32 v7, 0, v7
-    v_sub_f32 v6, v6, v7
-    v_cmp_lt_f32_e64 s[60:61], 0.125, v6
-    s_and_b64 s[60:61], s[60:61], vcc
-    s_or_b64 s[48:49], s[48:49], s[60:61]
-.Ltint_done:
     /* Uncovered areas: an unmoved curr(p) lands in the wrong place while the camera turns.
      *   prev_only: only the older frame shows this spot -> its moved pixel
      *   curr_soft: neither passed -> the newer frame's moved pixel

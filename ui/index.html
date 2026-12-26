@@ -340,7 +340,7 @@ const dataFgTxt=v=>DATA_FG_TXT[String(v||0)]||'?';
 const QUICK_CFG=[
   {k:'fg',l:'Frame Generation',s:'Enable before launch (64 MB pool); pause/resume live once active',t:'sw',live:1,dis:()=>state.xom_mode&&state.is_pro?XOM_MSG:''},
   {k:'fg_mode',l:'FrameGen Mode',s:'MOTION 2x uses five depth taps and adaptive blending. Smooth 3x requires 120 Hz.',t:'seg',vals:[0,1,3,2],names:['Low-Lat','Smooth 2x','MOTION 2x','Smooth 3x'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
-  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Track HUD edges instead of holding the whole minimap area.',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg && +state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on')},
+  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Also tracks HUD edges outside the minimap.',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg && +state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on')},
   {k:'fg_sharpness',l:'GPU RCAS Sharpness',s:'Motion-Aware RCAS (uniform in Smooth 2x; 20-35% recommended)',t:'seg',vals:[0,20,35,50,70],names:['OFF','20%','35%','50%','70%'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
   {k:'weather_fix',l:'Dynamic Weather (All 181)',s:'Unlocks all 181 random weather cycles live (no story lock, zero code cave)',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:''}
 ];
@@ -348,7 +348,7 @@ const XOM_QUICK_CFG=[
   {k:'fps',l:'FPS Cap (Live)',s:'Set 60 for unlocked framerate on 60 Hz output, or 30 for stock',t:'seg',vals:[30,40,60],names:['30','40','60'],live:1},
   {k:'fg',l:'Frame Generation (Next Launch)',s:'Experimental 30 \u2192 60 for base PS5; holds the FPS cap at 30. Takes effect when GTA VI is started again',t:'sw',m:'base',live:1},
   {k:'fg_mode',l:'FrameGen Mode',s:'MOTION 2x leans toward the newer frame where the two disagree: less ghosting',t:'seg',vals:[1,3],names:['Smooth 2x','MOTION 2x'],m:'base',live:1,dis:()=>!+state.config.fg?'Enable Frame Generation first':''},
-  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Tracks HUD edges instead of holding the whole minimap area.',t:'sw',m:'base',live:1,dis:()=>+state.config.fg&&+state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on'},
+  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Also tracks HUD edges outside the minimap.',t:'sw',m:'base',live:1,dis:()=>+state.config.fg&&+state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on'},
   {k:'res_pct',l:'Render Scale % (Live PSSR)',s:'Native PS5 Pro PSSR tiers via CSettingsManager (safe within stock VRAM)',t:'seg',vals:[0,50,60,65],names:['Stock','50%','59%','67%'],m:'pro',live:1},
   {k:'auto_fps',l:'Auto-FPS Dynamic LOD (Live)',s:'Smoothly lowers LOD Scale when live FPS drops below target',t:'seg',vals:[0,40,60],names:['OFF','40','60'],live:1},
   {k:'motion_blur',l:'Motion Blur (Live)',s:'OFF for sharper motion &amp; small GPU savings',t:'sw',live:1},
@@ -370,7 +370,7 @@ const TUN_DISP=[
 const TUN_FG=[
   {k:'fg',l:'Frame Generation',s:'Native PS5 Oberon GPU compute shader (enable before launch)',t:'sw',live:1,dis:()=>state.xom_mode&&state.is_pro?XOM_MSG:''},
   {k:'fg_mode',l:'FG Mode',s:'MOTION 2x uses five depth taps and adaptive blending. Smooth 3x requires 120 Hz.',t:'seg',vals:[0,1,3,2],names:['Low-Lat','Smooth 2x','MOTION 2x','Smooth 3x'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
-  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Track HUD edges instead of holding the whole minimap area.',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg && +state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on')},
+  {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Also tracks HUD edges outside the minimap.',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(+state.config.fg && +state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on')},
   {k:'atw',l:'DualSense ATW',s:'Right-stick camera prediction in Low-Latency mode (-8 to 12.5 ms)',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
   {k:'reflex',l:'PS5 Reflex / Anti-Lag',s:'Caps CPU render queue to 1 frame via GPU EOP fence',t:'sw',live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},
   {k:'fg_sharpness',l:'PS5 GPU RCAS Sharpness',s:'Motion-Aware RCAS (uniform on real + FG frames in Smooth 2x; 0 ms when OFF)',t:'sel',vals:[0,20,35,50,70,85,100],names:['OFF','20%','35%','50%','70%','85%','100%'],live:1,dis:()=>state.xom_mode?XOM_MSG:(!+state.config.fg?'Enable Frame Generation first':'')},

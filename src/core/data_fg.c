@@ -25,6 +25,7 @@
 #define INSTALL_MS    15000u
 #define SYMS_TRIES    20u
 #define WARM_TRIES    2000u     /* x 1 ms */
+#define RESTORE_TRIES 10u /* about 15 ms each */
 #define TICK_MS       500u
 #define SUMMARY_MS    60000u
 #define MISSED_FRAMES 1200u     /* drawn frames without a registration: 40 s at 30 FPS */
@@ -264,6 +265,30 @@ static int make_code(uint64_t base, struct hook hot[STUBS_MAX], unsigned *hot_n)
     return *hot_n != 0;
 }
 
+/* Puts the mapping's protection back. The kernel's map can change under the lookup while the
+ * game allocates memory, so after a plain first try the game is stopped for each round. */
+static int restore_prot(uint32_t pid, uint64_t va, int prot) {
+    int set, now, stopped;
+    unsigned i;
+    for (i = 0; i < RESTORE_TRIES && proc_alive(pid); i++) {
+        stopped = i && !proc_pause(pid, 1);
+        set = proc_set_map_prot(pid, va, PAGE, prot);
+        now = proc_map_prot(pid, va, PAGE);
+        if (stopped)
+            proc_pause(pid, 0);
+        if (now == prot) {
+            if (i)
+                logmsg("OK", "data_fg: page protection restored on try %u", i + 1u);
+            return 1;
+        }
+        logmsg("WARN", "data_fg: protection restore try %u: set returned %d, reads 0x%x, want 0x%x",
+               i + 1u, set, (unsigned)now, (unsigned)prot);
+        usleep(10000);
+    }
+    logmsg("WARN", "data_fg: could not restore the page protection");
+    return 0;
+}
+
 /* Gets the code page mapped executable: the game has to run every part of it once while the
  * mapping allows it. Afterwards the mapping is plain rw- again, as the write guard needs. */
 static int warm_up(uint32_t pid, uint64_t base, struct hook *hot, unsigned n) {
@@ -295,9 +320,7 @@ static int warm_up(uint32_t pid, uint64_t base, struct hook *hot, unsigned n) {
         logmsg(runs ? "OK" : "WARN", "data_fg: code page %s (%u import slots, %u ms)",
                runs ? "is executable" : "never ran", n, i);
     }
-    restored = !proc_set_map_prot(pid, code, PAGE, prot) && proc_map_prot(pid, code, PAGE) == prot;
-    if (!restored)
-        logmsg("WARN", "data_fg: could not restore the page protection");
+    restored = restore_prot(pid, code, prot);
     return runs != 0u && restored && back;
 }
 

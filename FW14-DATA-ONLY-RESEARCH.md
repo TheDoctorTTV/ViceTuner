@@ -216,6 +216,11 @@ is worth rebuilding before guessing at timing again.
    replaced it, so the check failed every retry. Fix: look `SetFlip` up directly,
    without re-running that check, and retry every 0.5 s until GTA has linked it.
 4. **Large single writes froze the payload** — 1 KB chunks (§5).
+5. **Restoring the page protection can fail.** One fg2 launch in two left the mapping `rwx`.
+   The §4 guard then refused every write there, so the whole session gave up, FPS cap
+   included. Why it failed is not known; a kernel map changing during the lookup is a
+   guess. fg3 tries up to 10 times, with the game stopped from the second try on, and logs
+   what the set call returned and what reads back. The guard is unchanged.
 
 ### 6.4 The generator itself
 
@@ -264,7 +269,7 @@ patch lands in the wrong place. Motion blur probably makes it worse, because the
 not part of the motion data. Normal-mode users report similar ghosting at 30→60, which
 also points away from the data-only install.
 
-**Changes in `2.4.3b-fg2` (not run yet):**
+**Changes in `2.4.3b-fg2` (ran on the console: a little better, many artifacts left):**
 
 - *Only the newer frame's pixel is rejected:* use the older frame's moved pixel. Before,
   this happened only at the screen edge.
@@ -275,8 +280,39 @@ also points away from the data-only install.
   of its own, because GTA writing it during the `rwx` window is probably what left the
   settings page executable and so locked by the write guard (§5).
 
-The compiled shader may be 5264 bytes at most (`shader_code` in `fg_runtime.h`); fg2 uses
+The compiled shader may be 5264 bytes at most (`shader_code` in `fg_runtime.h`); fg2 used
 5248. A larger change needs that table to grow, which also moves normal-mode data.
+
+**Changes in `2.4.3b-fg3` (ran on the console; the restore worked on the first try):**
+
+- Enhanced HUD keeps the fixed minimap box. In fg2 it dropped the box and relied on finding
+  still edges, but the map moves and turns, so most of it was warped. That is the likely
+  cause of the broken minimap; inside the box the map updates at 30 FPS. This shader is
+  shared, so normal mode changes too.
+- The page protection restore is retried (§6.3, item 5).
+
+**What a 1440p60 recording of fg3 showed:** real frames clean, every generated one damaged,
+so the faults blink at 30 Hz.
+
+- The minimap box was too narrow. At 4K the map ends at x = 900 and its icons at about 932;
+  the box ended at 707. The rest was warped and left a ghost corner.
+- Yellow road signs vanished in every generated frame. MOTION 2x held the unmoved pixel
+  wherever the warp brought in new yellow, a rule meant for the focus highlight. That is
+  also flashing, see §6.7.
+- Poles and wires broke up. Likely causes: the depth check rejects a pole in front of the
+  sky although both move together in a camera turn, and the car shadow rule holds the old
+  pixel wherever the background barely changed.
+
+**Changes in `2.4.3b-fg4` (not run yet):**
+
+- The minimap box ends at x = 940 (4K), 627 (1440p) and 470 (1080p).
+- If only one of the two source pixels lands in the minimap or reticle, the other is used.
+  Before, both were dropped.
+- The yellow rule is gone. The focus highlight may ghost a little.
+- Another depth no longer rejects a pixel that moves like this one.
+- The car shadow rule needs the same depth on both sides, as for a shadow on the road.
+
+The shader and box are shared, so normal mode changes too.
 
 **Still open:**
 

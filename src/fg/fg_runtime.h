@@ -48,12 +48,18 @@
 #define FG_SHADER_OFF          0x0800ull   /* 256-byte aligned gfx1013 compute ISA (up to 6 KB) */
 #define FG_CB0_OFF             0x2000ull   /* 4 KB PM4 command buffer slot 0 */
 #define FG_CB1_OFF             0x3000ull   /* 4 KB PM4 command buffer slot 1 */
+#define FG_HIST_OFF            0x4000ull   /* u32 size, frame: what the depth history holds */
+
+/* Depth history (data-only mode): buf[3]'s 32 MB hold the depth of the last two real frames
+ * instead of a picture, so Smooth/MOTION 2x then draw into buf[2] only. Never with 3x. */
+#define FG_PP_DEPTH_HISTORY    (1u << 27)
+#define FG_HIST_BYTES          0x01000000u /* one frame of R32F depth, up to 4 M texels */
 
 struct fg_rt_ctrl {
     uint32_t fg_paused;        /* +0x00: 0 = active, 1 = paused live (no restart) */
     uint32_t atw_disabled;     /* +0x04: 0 = ATW active (default), 1 = ATW off live */
     uint32_t fg_mode;          /* +0x08: 0 = Low-Latency (N+0.5), 1 = Smooth 2x, 2 = Smooth 3x, 3 = MOTION 2x */
-    uint32_t pp_flags;         /* +0x0c: [7:0]=sharp, [15:8]=depth_fx, [23:16]=dof_focus, [24]=reflex, [25]=motion, [26]=enhanced HUD */
+    uint32_t pp_flags;         /* +0x0c: [7:0]=sharp, [15:8]=depth_fx, [23:16]=dof_focus, [24]=reflex, [25]=motion, [26]=enhanced HUD, [27]=depth history */
 };
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16, "fg_rt_ctrl must be 16 bytes");
 
@@ -113,33 +119,33 @@ struct fg_rt_syms {
     uint32_t inv_out_h_bits;   /* +0x8c: IEEE-754 bits of 1.0f / out_h */
     uint32_t half_out_w_bits;  /* +0x90: IEEE-754 bits of 0.5f * out_w */
     uint32_t half_out_h_bits;  /* +0x94: IEEE-754 bits of 0.5f * out_h */
-    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 5776) */
+    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 6032) */
     uint32_t tsc_khz;          /* +0x9c: CPU TSC frequency in kHz (for submit_tsc wait) */
-    uint8_t  shader_code[5776];/* +0x00a0..+0x172f: PS5 Oberon gfx1013 ISA binary */
-    /* +0x1730..+0x17f7 (200 B): 50-dword GFX10 MEC async compute PM4 template.
+    uint8_t  shader_code[6032];/* +0x00a0..+0x182f: PS5 Oberon gfx1013 ISA binary */
+    /* +0x1830..+0x18f7 (200 B): 50-dword GFX10 MEC async compute PM4 template.
      * Runtime patches 9 dynamic dwords per dispatch:
      *   [2]=sh_va>>8, [3]=sh_va>>40, [27]=desc_va lo, [28]=desc_va hi,
      *   [38]=out_w>>3, [39]=out_h>>3, [45]=fence_va lo, [46]=fence_va hi, [47]=seq. */
     uint32_t pm4_init[50];
-    /* +0x17f8..+0x189f (168 B): per-resolution shader descriptor d[2..15] table.
+    /* +0x18f8..+0x199f (168 B): per-resolution shader descriptor d[2..15] table.
      * Row 0 = 4K (3840x2160), Row 1 = 1440p (2560x1440), Row 2 = 1080p (1920x1080).
      * Elements [0..13] map to dt[34..47] (d[2..15]):
      *   [0]=1, [1]=out_w-1, [2]=out_h-1, [3]=0, [4]=(out_w*7)/38, [5]=(out_h*3)>>2,
      *   [6]=1.0f/out_w, [7]=1.0f/out_h, [8]=0.5f*out_w, [9]=0.5f*out_h (IEEE-754 bits),
      *   [10]=out_w, [11]=out_h, [12]=(out_w>>1)-24, [13]=(out_h>>1)-24. */
     uint32_t res_desc[3][14];
-    uint64_t fn_pad_read_state;/* +0x18a0: libScePad scePadReadState (for ATW) */
-    uint64_t fn_unreg_bufs;    /* +0x18a8: libSceVideoOut sceVideoOutUnregisterBuffers */
-    uint64_t fn_submit_dcb;    /* +0x18b0: libSceAgcDriver sceAgcDriverSubmitDcb */
-    uint64_t fn_dcb_set_flip;  /* +0x18b8: libSceAgc sceAgcDcbSetFlip */
+    uint64_t fn_pad_read_state;/* +0x19a0: libScePad scePadReadState (for ATW) */
+    uint64_t fn_unreg_bufs;    /* +0x19a8: libSceVideoOut sceVideoOutUnregisterBuffers */
+    uint64_t fn_submit_dcb;    /* +0x19b0: libSceAgcDriver sceAgcDriverSubmitDcb */
+    uint64_t fn_dcb_set_flip;  /* +0x19b8: libSceAgc sceAgcDcbSetFlip */
 };
-_Static_assert(sizeof(struct fg_rt_syms) == 6336, "fg_rt_syms must be 6336 bytes");
-_Static_assert(__builtin_offsetof(struct fg_rt_syms, pm4_init) == 0x1730u,
-               "pm4_init must be at +0x1730");
-_Static_assert(__builtin_offsetof(struct fg_rt_syms, res_desc) == 0x17f8u,
-               "res_desc must be at +0x17f8");
-_Static_assert(__builtin_offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x18a0u,
-               "fn_pad_read_state must remain at +0x18a0");
+_Static_assert(sizeof(struct fg_rt_syms) == 6592, "fg_rt_syms must be 6592 bytes");
+_Static_assert(__builtin_offsetof(struct fg_rt_syms, pm4_init) == 0x1830u,
+               "pm4_init must be at +0x1830");
+_Static_assert(__builtin_offsetof(struct fg_rt_syms, res_desc) == 0x18f8u,
+               "res_desc must be at +0x18f8");
+_Static_assert(__builtin_offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x19a0u,
+               "fn_pad_read_state must remain at +0x19a0");
 
 /* Host-side initializer macros for fg_rt_syms.pm4_init[50] & res_desc[3][14]. */
 #define FG_PM4_INIT_TABLE { \

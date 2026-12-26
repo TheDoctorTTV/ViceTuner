@@ -32,7 +32,7 @@ extern void     vt_bridge_test_rewind_fps_clock(unsigned long ms);
 
 /* ---- Compile-time ABI & scratchpad layout assertions (P2-7) ---- */
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16u, "fg_rt_ctrl size");
-_Static_assert(sizeof(struct fg_rt_syms) == 6336u, "fg_rt_syms size");
+_Static_assert(sizeof(struct fg_rt_syms) == 6592u, "fg_rt_syms size");
 _Static_assert(sizeof(struct fg_rt_ctx) == 256u, "fg_rt_ctx size");
 _Static_assert(FG_RT_CTX_RVA + sizeof(struct fg_rt_ctx) <= LFC_RT_CTX_RVA,
                "fg_rt_ctx overlaps lfc_rt_ctx");
@@ -1027,9 +1027,9 @@ static void test_fg_host_helpers(void) {
         struct fg_rt_syms syms;
         memset(&syms, 0, sizeof(syms));
         fg_fill_syms_tables(&syms);
-        assert(offsetof(struct fg_rt_syms, pm4_init) == 0x1730u);
-        assert(offsetof(struct fg_rt_syms, res_desc) == 0x17f8u);
-        assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x18a0u);
+        assert(offsetof(struct fg_rt_syms, pm4_init) == 0x1830u);
+        assert(offsetof(struct fg_rt_syms, res_desc) == 0x18f8u);
+        assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x19a0u);
         assert(syms.pm4_init[0]  == 0xc0027602u); /* SET_SH_REG COMPUTE_PGM_LO/HI */
         assert(syms.pm4_init[31] == 0x00000004u); /* ACQUIRE_MEM 1 KB range COHER_SIZE */
         assert(syms.pm4_init[36] == 0x000053a0u); /* ACQUIRE_MEM ranged GL2_INV + GL1/GLV/GLK/GLM */

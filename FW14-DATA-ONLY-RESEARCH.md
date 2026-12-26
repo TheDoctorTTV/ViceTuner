@@ -338,7 +338,7 @@ plain sky does not change either. Measured on a lamp post in MOTION 2x: where th
 by less than about 0.07 (sum of RGB), the generated frame was the unmoved newest frame and
 the post was missing.
 
-**Changes in `2.4.3b-fg6` (not run yet):**
+**Changes in `2.4.3b-fg6` (ran on the console: MOTION 2x now clearly better than Smooth):**
 
 - *Sky or UI.* A barely changed pixel keeps its motion if it looks the same on both sides
   along that motion. The two places checked are `prev(p - d)` and `curr(p + d)`: the other
@@ -352,6 +352,52 @@ the post was missing.
   Fixed UI (a bar and text) had 8 wrong pixels over 22 cases, 0 before.
 
 Risk to watch for: large flat UI, such as health bars, can be taken for background.
+
+**What a recording of fg6 showed:** breakup where near objects cover or uncover others, a
+shredded car shadow at highway speed, and doubled text drawn over the world (vehicle name,
+SERVICES). The motion vectors and depth are the game's own, but only for the newest frame.
+
+**Changes in `2.4.3b-fg7` (ran on the console):**
+
+- *Depth history (data-only).* The shader saves each real frame's depth, and the next
+  dispatch uses it to see what was really in front in the older frame. Before, that was
+  guessed from the newest frame's depth and motion. It lives in `buf[3]`'s 32 MB, two halves
+  of 16 MB. 2x mode did use `buf[3]`: it alternated two output buffers. With the history on
+  it draws into `buf[2]` only, as it already did when sharpening was on. More skipped frames
+  would point at that.
+- *Look behind.* If p's surface is not found at p - d but something farther with another
+  motion is, the surface had not arrived at the midpoint, so the background's motion is used.
+- *Car shadow.* The hold needed the same depth within 1.22x (since fg4), and the look-ahead
+  could switch it off (since fg5). On a fast road the depth between p and q changes more than
+  that. Both limits are now 2x.
+- The log says `depth history in use` with every summary.
+
+Tested by running the whole shader text on synthetic scenes with a small interpreter: wrong
+pixels in 7 turn and pass-by scenes fell from 98 to 59 per 1000 on average, none got worse.
+The car shadow at 60 m/s went from 16.8 % wrong to 0 %, which reproduces and fixes the fault.
+Normal mode has no history: 98 to 78, but objects passing a slow background got worse there
+(125 to 139).
+
+**What a recording of fg7 showed:** history in use (motion 2560x1440), 1 skipped frame in
+9130, no more shards. Left: signs and trunks split in two, ghost edges beside the car, and a
+speckled edge on moving shadows.
+
+**Changes in `2.4.3b-fg8` (not run yet):**
+
+- *Ghost edges.* fg7 took two depths up to 1.5x apart for one surface, to let a fast road
+  pass. A sign near a wall fits that too. In the older frame it is now 1.1x, or 1.5x if the
+  newer frame agrees.
+- *Missing front edges.* The look-ahead only looked as far as the background moved. A near
+  object moves further, so it now tries p - 1.5d as well, and the object may be only
+  slightly nearer (1.04x, was 1.22x).
+- *Speckled shadows.* The hold gave up where grain or noise changed a pixel by more than
+  0.06. It now goes to 0.15 if the warp would bring in something much brighter. To keep it
+  off real objects it needs a flat surface: depth halfway must be the average of both ends.
+- `shader_code` grew to 6032 bytes (`fg_rt_syms` 6592); the shader is 5824.
+
+Simulated (18 scenes, wrong pixels per 1000, fg7 to fg8): MOTION 2x 58.8 to 27.2, Smooth 2x
+52.4 to 20.7, MOTION 2x without history as in normal mode 73.2 to 45.0. Shadow pixels wrong
+at 18 to 60 m/s: 10 to 57 before, 0 after. One MOTION 2x scene got slightly worse (7.0 to 7.4).
 
 **Still open:**
 

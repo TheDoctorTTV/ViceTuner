@@ -58,7 +58,7 @@ static struct {
 } g;
 
 /* The runtime reads this in front of its function table. Kept across sessions. */
-static struct fg_rt_ctrl g_look = { .fg_paused = 0u, .atw_disabled = 1u, .fg_mode = 1u, .pp_flags = 0u };
+static struct fg_rt_ctrl g_look = { .fg_paused = 0u, .atw_disabled = 1u, .fg_mode = 1u, .pp_flags = FG_PP_DEPTH_HISTORY };
 
 /* The set-up runs in its own thread so that a step that never returns cannot take the
  * dashboard down. The main thread only waits meanwhile: the kernel access is not made for two. */
@@ -95,6 +95,7 @@ void data_fg_begin(int want, int fresh_launch, int memory_ok) {
 void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud) {
     uint32_t mode = fg_mode == 3u ? 3u : 1u;
     uint32_t pp = mode == 3u ? (enhanced_hud ? 6u : 2u) << 24 : 0u; /* as vt_pack_fg_pp_flags() */
+    pp |= FG_PP_DEPTH_HISTORY;
     if (g_look.fg_mode == mode && g_look.pp_flags == pp)
         return;
     g_look.fg_mode = mode;
@@ -580,14 +581,21 @@ static void push_look(uint32_t pid, uint64_t base) {
 
 static void summary(uint32_t pid, const struct fg_rt_ctx *c) {
     struct fg_pace_ctl sc;
+    uint32_t vel[2] = { 0u, 0u }, hist[2] = { 0u, 0u }; /* what the shader was last given */
     memset(&sc, 0, sizeof(sc));
-    if (c->fg_buf_va)
-        proc_read(pid, c->fg_buf_va + FG_SCRATCH_OFF + FG_SCHED_OFF, (uint8_t *)&sc, sizeof(sc));
+    if (c->fg_buf_va) {
+        uint64_t scratch = c->fg_buf_va + FG_SCRATCH_OFF;
+        proc_read(pid, scratch + FG_SCHED_OFF, (uint8_t *)&sc, sizeof(sc));
+        proc_read(pid, scratch + FG_DESC0_OFF + 0x80u, (uint8_t *)vel, sizeof(vel));
+        proc_read(pid, scratch + FG_DESC0_OFF + 0xd8u, (uint8_t *)hist, sizeof(hist));
+    }
     logmsg("INFO", "data_fg: %.1f FPS rendered, %u generated, %u skipped (fence %u, gap %u, late %u, queue %u, rc %u), "
            "%ux%u, state 0x%x", (double)g.s.fps, c->fg_flip_cnt, c->fg_skip_cnt, sc.skip_fence, sc.skip_gap,
            sc.skip_late, sc.skip_pend, sc.skip_rc, c->swap_w, c->swap_h, c->reg_state);
     logmsg("INFO", "data_fg: rate %d, thread 0x%x, gpu 0x%x, setflip %u, submits %u, frame %u us",
            c->game_flip_rate, (unsigned)c->pace_thr_rc, (unsigned)c->gpu_rc1, sc.sf_calls, sc.dcb_calls, c->avg_dt_us);
+    logmsg("INFO", "data_fg: motion %ux%u, depth history %s", vel[0], vel[1],
+           hist[1] ? "in use" : hist[0] ? "saved, not used by this frame" : "off");
 }
 
 static void watch(uint32_t pid, uint64_t base, unsigned long now) {

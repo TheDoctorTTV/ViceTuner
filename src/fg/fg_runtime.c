@@ -339,7 +339,7 @@ static FG_NOINLINE void pace_smooth_slot(const struct fg_rt_syms *s, struct fg_r
     int64_t fg_arg = (sarg > 0) ? (sarg - 1) : 0;
     int mid_ok = 0, two_ok = 0;
     uint32_t pp_on = (ctrl->pp_flags & 0x3ffu) != 0u;
-    uint32_t dst_b = (!do_3x && !pp_on) ? (qh & 1u) : 0u;
+    uint32_t dst_b = (!do_3x && !(ctrl->pp_flags & (FG_PP_DEPTH_HISTORY | 0x3ffu))) ? (qh & 1u) : 0u;
     if (!ctrl->fg_paused && fmode_cfg >= 1u &&
         !__atomic_load_n(&sched->held_flush, __ATOMIC_ACQUIRE) && is_reg(c)) {
         if (!gpu_ready) {
@@ -624,6 +624,22 @@ static FG_NOINLINE uint32_t dispatch_fg_compute(const struct fg_rt_syms *s, stru
         }
         uint32_t pp = __atomic_load_n(&fg_ctrl(s)->pp_flags, __ATOMIC_RELAXED);
         d[19] = fg_shader_flags(bidi_mode, pp, rs & FG_BUFFER_SDR);
+        /* Where the shader saves this frame's depth and finds the previous one's, as offsets
+         * from desc_va; 0 = none. The older half counts only if it is the frame just before. */
+        d[22] = 0u;
+        d[23] = 0u;
+        if (dep_ok && (pp & FG_PP_DEPTH_HISTORY) && vel_w * vel_h <= FG_HIST_BYTES / 4u) {
+            uint32_t *hist = (uint32_t *)(uintptr_t)(scratch_va + FG_HIST_OFF);
+            uint32_t frame = __atomic_load_n(&sched->held_head, __ATOMIC_RELAXED);
+            uint32_t size = (vel_w << 16) | vel_h;
+            uint32_t off = (uint32_t)(c->fg_buf_va + FG_BUF3_OFF - desc_va);
+            uint32_t half = (frame & 1u) * FG_HIST_BYTES;
+            d[22] = off + half;
+            if (hist[0] == size && hist[1] + 1u == frame)
+                d[23] = off + (half ^ FG_HIST_BYTES);
+            hist[0] = size;
+            hist[1] = frame;
+        }
     }
     uint64_t cb_va = scratch_va + FG_CB0_OFF + ((uint64_t)(seq & 1u) << 12);
     emit_fg_cb((uint32_t *)(uintptr_t)cb_va, s->pm4_init, scratch_va + FG_SHADER_OFF, desc_va,

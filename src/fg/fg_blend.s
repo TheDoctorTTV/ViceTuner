@@ -13,6 +13,7 @@
  *     +0x90: u32 max_y (out_h - 1), hud_top_y, hud_mm_x, hud_mm_y
  *     +0xa0: f32 inv_out_w, inv_out_h, half_out_w, half_out_h
  *     +0xb0: u32 hud_br_x, hud_br_y, ret_x0, ret_y0
+ *     +0xd8: u32 depth history offsets from desc_table_va: this frame (write), previous (read)
  *   s2     = workgroup_id_x
  *   s3     = workgroup_id_y
  *   v0     = local_id_x (0..7)
@@ -31,6 +32,7 @@ fg_blend_main:
     s_load_dwordx4 s[56:59], s[0:1], 0xa0 glc dlc
     s_load_dwordx4 s[60:63], s[0:1], 0xb0 glc dlc
     s_load_dword   s42,      s[0:1], 0xc4 glc dlc
+    s_load_dwordx2 s[72:73], s[0:1], 0xd8 glc dlc /* depth history: write / read offset, 0 = none */
     s_waitcnt lgkmcnt(0)
 
     /* Output pixel coordinates: v2 = px (0..max_x), v3 = py (0..max_y) */
@@ -164,6 +166,14 @@ fg_blend_main:
     image_load v31, v[28:29], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* d_d */
     s_waitcnt vmcnt(0)
     v_mov_b32 v15, v20                  /* preserve exact center depth(p) in v15 */
+    /* Keep this frame's depth for the next one. Output pixels outnumber texels, so every
+     * texel gets written; pixels that share one write the same value. */
+    s_cmp_eq_u32 s72, 0
+    s_cbranch_scc1 .Lhist_saved
+    v_mad_u32_u24 v8, v11, s36, v10
+    v_lshl_add_u32 v8, v8, 2, s72
+    global_store_dword v8, v15, s[0:1]
+.Lhist_saved:
     /* Pick coordinate (v10, v11) with maximum depth (nearest foreground surface) */
     v_cmp_gt_f32 vcc, v21, v20
     v_cndmask_b32 v20, v20, v21, vcc
@@ -570,16 +580,63 @@ fg_blend_main:
     s_cmp_eq_u32 s42, 0
     s_cbranch_scc1 .Lahead_done
     s_mov_b64 s[60:61], vcc
-    v_sub_f32 v10, v4, v8
-    v_sub_f32 v11, v5, v9
+    s_mov_b32 s74, 1.0                  /* two tries: p - d, then p - 1.5 d, as a near object */
+.Lahead_step:                           /* moves further than the background it covers */
+    v_mul_f32 v10, s74, v8
+    v_mul_f32 v11, s74, v9
+    v_sub_f32 v10, v4, v10
+    v_sub_f32 v11, v5, v11
     v_mul_f32 v10, v10, v24
     v_mul_f32 v11, v11, v25
     v_cvt_u32_f32 v10, v10
     v_cvt_u32_f32 v11, v11
     image_load v[12:13], v[10:11], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc /* vel(p - d) */
+    image_load v22, v[10:11], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(p - d) */
     s_waitcnt vmcnt(0)
     v_mul_f32 v12, v12, v6              /* c.x */
     v_mul_f32 v13, v13, v7              /* c.y */
+
+    /* Look behind: p's surface is over p halfway only if it is also found at p - d. If something
+     * farther that moves differently is there, the surface had not arrived yet and p still
+     * showed the background: use the background's motion and depth. */
+    s_cmp_lg_u32 s74, 1.0
+    s_cbranch_scc1 .Lbehind_done
+
+    /* Reversed-Z depth is linear over a flat surface. If the depth halfway to p - d is not the
+     * average of both ends there is an edge in between, so no shadow lying on one surface. */
+    v_mul_f32 v10, 0.5, v8
+    v_mul_f32 v11, 0.5, v9
+    v_sub_f32 v10, v4, v10
+    v_sub_f32 v11, v5, v11
+    v_mul_f32 v10, v10, v24
+    v_mul_f32 v11, v11, v25
+    v_cvt_u32_f32 v10, v10
+    v_cvt_u32_f32 v11, v11
+    image_load v14, v[10:11], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(p - d/2) */
+    s_waitcnt vmcnt(0)
+    v_add_f32 v14, v14, v14
+    v_add_f32 v20, v15, v22
+    v_sub_f32 v14, v14, v20
+    v_sub_f32 v20, v15, v22
+    v_mul_f32 v21, 0x3cf5c28f, v15
+    v_fma_f32 v21, 0.5, |v20|, v21
+    v_cmp_lt_f32_e64 s[46:47], v21, |v14|
+    v_cndmask_b32_e64 v30, v30, v24, s[46:47] /* v24 >= 0.16: never a static shadow candidate below */
+    v_sub_f32 v20, v12, v8
+    v_sub_f32 v21, v13, v9
+    v_add_f32_e64 v20, |v20|, |v21|
+    v_cmp_lt_f32_e64 s[46:47], 4.0, v20
+    v_cmp_gt_f32_e64 s[48:49], 0x44960000, v20 /* < 1200 px: not a sentinel */
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    v_mul_f32 v21, 0x3f851eb8, v22
+    v_cmp_gt_f32_e64 s[48:49], v15, v21
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    s_and_b64 s[46:47], s[46:47], vcc
+    v_cndmask_b32_e64 v8, v8, v12, s[46:47]
+    v_cndmask_b32_e64 v9, v9, v13, s[46:47]
+    v_cndmask_b32_e64 v15, v15, v22, s[46:47]
+.Lbehind_done:
+
     v_sub_f32 v10, v4, v12
     v_sub_f32 v11, v5, v13
     v_mul_f32 v10, v10, v24
@@ -596,14 +653,20 @@ fg_blend_main:
     v_add_f32_e64 v20, |v20|, |v21|
     v_cmp_gt_f32_e64 s[46:47], 2.0, v20 /* moves by c as well (within 2 px) */
     s_and_b64 vcc, vcc, s[46:47]
-    v_mul_f32 v21, 0x3f9c28f6, v15
+    v_mul_f32 v21, 0x3f851eb8, v15
     v_cmp_gt_f32_e64 s[46:47], v14, v21 /* nearer than p */
     s_and_b64 vcc, vcc, s[46:47]
+    v_mul_f32 v21, 1.5, v15             /* clearly nearer: an object, not a shadow */
+    v_cmp_gt_f32_e64 s[46:47], v14, v21
+    s_and_b64 s[46:47], s[46:47], vcc
+    v_cndmask_b32_e64 v30, v30, v24, s[46:47]
     v_cndmask_b32 v8, v8, v12, vcc
     v_cndmask_b32 v9, v9, v13, vcc
     v_cndmask_b32 v15, v15, v14, vcc
-    v_cndmask_b32 v30, v30, v24, vcc    /* v24 >= 0.16: never a static shadow candidate below */
     s_mov_b64 vcc, s[60:61]
+    s_cmp_eq_u32 s74, 1.0
+    s_mov_b32 s74, 1.5
+    s_cbranch_scc1 .Lahead_step
 .Lahead_done:
 
     /* Save static-on-screen shadow candidate mask (diff_p < 0.04f) in dead s[58:59] before
@@ -614,6 +677,7 @@ fg_blend_main:
     s_bitcmp1_b32 s41, 20
     s_cselect_b32 s40, 0x3d75c28f, s40  /* 0.060 */
     v_cmp_gt_f32_e64 s[58:59], s40, v30
+    v_cmp_gt_f32_e64 s[76:77], 0x3e19999a, v30 /* 0.15, for a much brighter warp only */
 
     /* Parameterized bidirectional scales from s41 (1: t=0.5, 2: t=0.333, 3: t=0.667):
      *   d = 0.5*MV => q_curr = p - scale_c * d, q_prev = p + scale_p * d
@@ -714,6 +778,12 @@ fg_blend_main:
     s_cbranch_scc1 .Lbidi_no_dep_ld
     image_load v31, v[28:29], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(q_curr) */
     image_load v23, v[26:27], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(q_prev) */
+    s_cmp_eq_u32 s73, 0
+    s_cbranch_scc1 .Lbidi_no_dep_ld
+    v_mad_u32_u24 v22, v27, s36, v26    /* the real thing: the previous frame's own depth there */
+    v_lshl_add_u32 v22, v22, 2, s73
+    s_waitcnt vmcnt(0)
+    global_load_dword v23, v22, s[0:1] glc dlc
 .Lbidi_no_dep_ld:
     s_waitcnt vmcnt(0)
 
@@ -733,7 +803,12 @@ fg_blend_main:
     v_add_f32_e64 v26, |v8|, |v9|
     v_mul_f32 v27, 0x3e3851ec, v26
     v_max_f32 v27, 0x40400000, v27
-    v_cmp_ge_f32_e64 s[46:47], v27, v20
+    v_mov_b32 v21, v20
+    s_cmp_eq_u32 s73, 0
+    s_cbranch_scc1 .Lno_hist_a
+    v_mul_f32 v24, 0.5, v27             /* q_prev has the wrong frame's motion: let depth alone decide */
+.Lno_hist_a:
+    v_cmp_ge_f32_e64 s[46:47], v27, v21
     s_and_b64 vcc, vcc, s[46:47]
     v_cmp_ge_f32_e64 s[46:47], v27, v24
     s_and_b64 s[50:51], s[50:51], s[46:47]
@@ -743,32 +818,40 @@ fg_blend_main:
      * 2) depth(q_prev) vs depth(p) -> s[50:51] (blocks silhouette ghosting!)
      * Where q moves like p (a quarter of Guard A's tolerance) nothing gets uncovered: a camera
      * turn moves a pole and the sky behind it together, so another depth is no reason to reject.
-     * The static hold s[58:59] is for shadows lying on a surface: same depth on both sides. */
+     * With a depth history, 2) is the previous frame's depth, where hidden really means hidden.
+     * A fast road comes up to 1.5x closer, which is also a sign in front of a wall. So 1.5x
+     * counts for 2) only where the newer side agrees, and 1.1x is needed otherwise. */
     s_cmp_eq_u32 s42, 0
     s_cbranch_scc1 .Lbidi_no_dep_chk
     s_load_dwordx8 s[20:27], s[0:1], 0x40 glc dlc /* restore T# out after vmcnt(0) + VALU (hazard-free) */
     s_mov_b32 s40, 0x3f9c28f6           /* 1.22 */
     s_mov_b32 s43, 0x399d4952           /* 0.0003 */
+    s_cmp_lg_u32 s73, 0
+    s_cselect_b32 s40, 1.5, s40
     v_mul_f32 v27, 0.25, v27            /* max(0.75, 0.045 * |d(p)|) */
     v_mul_f32 v28, s40, v15             /* curr_soft: q_curr must not be nearer than p, or the */
     v_add_f32 v28, s43, v28             /* object in front would be stamped onto the background */
     v_cmp_ge_f32_e64 s[46:47], v28, v31
     s_and_b64 s[64:65], s[64:65], s[46:47]
     v_max_f32 v28, v15, v31
-    v_min_f32 v29, v15, v31
-    v_mul_f32 v29, s40, v29
+    v_min_f32 v22, v15, v31
+    v_mul_f32 v29, s40, v22
     v_add_f32 v29, s43, v29
     v_cmp_ge_f32_e64 s[46:47], v29, v28
-    s_and_b64 s[58:59], s[58:59], s[46:47]
     v_cmp_ge_f32_e64 s[48:49], v27, v20 /* q_curr moves like p */
     s_or_b64 s[46:47], s[46:47], s[48:49]
     s_and_b64 vcc, vcc, s[46:47]
     v_max_f32 v28, v15, v23
-    v_min_f32 v29, v15, v23
-    v_mul_f32 v29, s40, v29
+    v_min_f32 v22, v15, v23
+    v_mul_f32 v29, s40, v22
     v_add_f32 v29, s43, v29
     v_cmp_ge_f32_e64 s[46:47], v29, v28 /* prev(p+d) same depth layer as p */
-    s_and_b64 s[58:59], s[58:59], s[46:47]
+    s_and_b64 s[46:47], s[46:47], vcc
+    v_min_f32 v22, v15, v23
+    v_mul_f32 v22, 0x3f8ccccd, v22      /* 1.1 */
+    v_add_f32 v22, s43, v22
+    v_cmp_ge_f32_e64 s[48:49], v22, v28
+    s_or_b64 s[46:47], s[46:47], s[48:49]
     v_cmp_ge_f32_e64 s[48:49], v27, v24 /* q_prev moves like p */
     s_or_b64 s[46:47], s[46:47], s[48:49]
     s_and_b64 s[50:51], s[50:51], s[46:47]
@@ -988,6 +1071,11 @@ fg_blend_main:
     s_andn2_b64 s[60:61], s[60:61], s[50:51] /* & !prev_ok */
     s_or_b64 s[48:49], s[48:49], s[60:61]
     s_and_b64 s[48:49], s[48:49], s[58:59] /* & (diff_p < 0.04f) */
+    /* Road grain and noise in a shadow pass 0.04. Next to what a warp from outside the shadow
+     * would bring in they are still small: hold, or its edge turns into speckles. */
+    v_cmp_lt_f32_e64 s[60:61], 0.5, v29
+    s_and_b64 s[60:61], s[60:61], s[76:77]
+    s_or_b64 s[48:49], s[48:49], s[60:61]
     /* Uncovered areas: an unmoved curr(p) lands in the wrong place while the camera turns.
      *   prev_only: only the older frame shows this spot -> its moved pixel
      *   curr_soft: neither passed -> the newer frame's moved pixel

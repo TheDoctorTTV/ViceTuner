@@ -1,8 +1,8 @@
 # Data-only Frame Generation in retail GTA VI on firmware 14.xx
 
 Engineering notes for the `fg-dataonly` branch: getting 30→60 Frame Generation
-running on a **true-XOM retail copy** of GTA VI with no code cave, and the one
-problem still in the way. This is the *why* and the *what we learned the hard way*,
+running on a **true-XOM retail copy** of GTA VI with no code cave, and what is
+still wrong with its picture. This is the *why* and the *what we learned the hard way*,
 not a setup guide.
 
 Everything here was found on one console: a base PS5 (CFI-2015), firmware 14.42,
@@ -134,8 +134,8 @@ Learned at the cost of crashes:
 Upstream disables Frame Generation on true-XOM retail copies (issue #131) because
 its path installs a runtime into an executable `.text` cave, which XOM forbids. We
 reached a **working 30→60 generator on the retail copy with no code cave** — and
-then hit one hard problem that is still unsolved. Both halves are documented here so
-neither is lost again.
+have worked on its picture quality since. Both halves are documented here so neither is
+lost again. In a hurry: §6.8 has the newest finding and the next step.
 
 ### 6.1 How it runs without patching game code
 
@@ -226,14 +226,13 @@ is worth rebuilding before guessing at timing again.
 
 ### 6.4 The generator itself
 
-The compute shader works, but its fallback for rejected pixels is the main suspect in
-§6.6. `src/fg/fg_blend.s` is a native PS5 Oberon
-(gfx1013) shader that does *Forward MCFG (N+0.5)*: it **warps only the latest real
-frame forward by +0.5× its motion vectors**, with disocclusion handling and a HUD
-guard, for zero double-image ghosting. It reads a velocity (RG16F) and depth (R32F)
-texture descriptor (`FG_VEL_TD_OFF`, `FG_DEP_TD_OFF` in `fg_runtime.h`). It is
-resolution-independent and identical across v2.4.2 and v2.4.3b — a proper
-motion-vector frame generator, not a naive blend.
+`src/fg/fg_blend.s` is a native PS5 Oberon (gfx1013) compute shader. Smooth 2x and MOTION 2x
+build the frame halfway between the last two real ones: each pixel takes both, moved along
+the game's motion vectors, and checks them against depth. (Low-Latency mode, normal mode
+only, warps just the newest frame forward by half a step.) It reads a velocity (RG16F) and a
+depth (R32F) texture, both 2560x1440 here, whose descriptors the runtime copies at the
+upscaler's Execute call (`FG_VEL_TD_OFF`, `FG_DEP_TD_OFF` in `fg_runtime.h`). The newest frame
+is held back until the generated one was shown, so it costs about half a frame of latency.
 
 ### 6.5 What worked (step 1: plain 30→60)
 
@@ -252,7 +251,7 @@ errors in that clip. GTA's own FPS counter still reads 30 (that's what GTA rende
 and input latency still feels like 30 — generated frames smooth motion, they don't
 make the game respond faster.
 
-### 6.6 The unsolved problem: broken-up frames during camera turns
+### 6.6 Picture quality, build by build
 
 During camera turns, **every second frame — the generated one — breaks up, while the
 real frames stay clean.** Capturing 12 consecutive frames made it obvious, so this is not
@@ -403,7 +402,7 @@ at 18 to 60 m/s: 10 to 57 before, 0 after. One MOTION 2x scene got slightly wors
 things against the sky still break into specks, a seam shows near the screen edge, and there
 is some ghosting beside the character.
 
-**`2.4.3b-fg9`: carried motion, a different method (not run yet)**
+**`2.4.3b-fg9`: carried motion, a different method (ran on the console, no crash)**
 
 Until fg8 every output pixel guessed which surface lies over it halfway. Now each texel of the
 newest frame carries itself there. Three dispatches in one command buffer, with a wait for the
@@ -435,7 +434,12 @@ Simulated (26 scenes with UI, soft edges and diagonal motion; wrong pixels per 1
 fg9): MOTION 2x 34.5 to 13.4, Smooth 2x 28.4 to 7.1. UI: at most 3 per 1000 wrong, 10 before.
 Shadow pixels wrong: 0. Four MOTION 2x scenes (player in front, sign on a plain wall) got
 about 1 per 1000 worse.
-GPU time is not known.
+
+**What a recording of fg9 showed:** 28.8 generated frames per second over 11 minutes, 1
+skipped in 19268. fg8 managed 28.9, so the two extra passes cost nothing visible. Poles,
+people, bikes and buildings hold together in turns, and a chain-link fence goes soft instead
+of falling apart. Left: specks around leaves, tree tops in the upper part of the screen,
+doubled compass icons while turning, and near objects while driving (§6.8).
 
 **Still open:**
 
@@ -444,6 +448,9 @@ GPU time is not known.
    reading code.
 2. Motion blur is not in the motion data, so it should be off while generating.
 3. Areas that neither real frame shows cannot be recovered, only hidden better.
+4. A seam near the screen edge in turns. New scenery is in only one of the two frames there,
+   and GTA's darkened corners probably get moved along with the picture.
+5. Text drawn over the world (vehicle name, SERVICES) and bars that fade still double.
 
 ### 6.7 The photosensitivity rule
 
@@ -453,13 +460,74 @@ dropped because they flickered fast between stock and the chosen look. **Anythin
 that changes the whole picture every frame must be checked for a strobing pattern
 before it is presented** — generated frames included.
 
+### 6.8 Motion and depth are one frame ahead of the picture (found in fg9)
+
+The most important open finding. It comes from a recording only; nothing measured it on the
+console yet.
+
+While driving past a lamp post, the generated frame should show it halfway between the real
+frames before and after it. Instead the lamp stays where the *newer* frame has it, and a
+lamp-shaped hole full of specks appears farther along. Lamp positions in the 1440p recording
+(x in pixels, from the left of the crop):
+
+| Generated between | Lamp should be at | Hole seen at | Halfway to the next real frame |
+| --- | --- | --- | --- |
+| 82 and 146 | 114 | 190 | 186 |
+| 146 and 226 | 186 | 275 | 278 |
+| 226 and 330 | 278 | 397 | 400 |
+
+Halfway back from a wrong sign of the motion would be 178, 266 and 382, which fits worse. A
+near railing in the same recording shows the same. So the splat buffer places the lamp
+correctly for frames N and N+1, while the picture is from N-1 and N: **the velocity and depth
+textures already hold frame N+1 when the passes run.**
+
+- It has probably been so since fg1. In a steady turn N and N+1 move alike, so it mostly
+  works there. With near objects passing by it does not. Many of the ghosts fixed one by one
+  in §6.6 may come from this.
+- Not known is why. `fg_hook_submit_dcb` holds back the next `sceAgcDriverSubmitDcb` until the
+  passes are done (`fg_done_head`), and the log counts one such call per frame. A guess: part
+  of the next frame reaches the GPU through another libSceAgcDriver function that is not
+  hooked. Another: the descriptors are copied for the wrong frame.
+
+**Next step (`fg10`), measure first:** log which libSceAgcDriver submit functions the game
+imports, whether the velocity and depth descriptors change between frames, and whether their
+contents change while the passes run. Then fix the cause. Keeping our own copy of velocity and
+depth instead would need about 66 MB, and only 32 MB are free. Retune the rules of §6.6
+afterwards: some of them only exist because of this.
+
+### 6.9 How the shader is tested without the console
+
+A small Python/numpy interpreter ran the text of `fg_blend.s` for every pixel of made-up scenes
+(poles, signs, fences, a perspective road with a car shadow, UI on top), with exact motion and
+depth, and counted pixels that differ from the true in-between picture. It reproduced the car
+shadow fault and the speckled shadow edge seen on the console, and both fixes held there. It is
+not in this repository. Two limits: it assumed motion and depth of the right frame, so it could
+not show §6.8, and early scenes had no noise, which hid the speckles.
+
+The other tool is comparing frames of a 60 FPS recording: every second one is generated.
+
+### 6.10 Ideas and dead ends
+
+- *Reference.* NVIDIA's video frame generation on a PC with a capture card looks cleaner. Where
+  it is unsure it blurs, which is far less visible than hard shards. The soft fade in fg9 copies
+  that. The same turn through both would make a good comparison.
+- *Sharpening (RCAS) stays off.* At 60 Hz only generated frames would get it, so the picture
+  would alternate at 30 Hz (§6.7).
+- *UI layer.* The Execute hook probably also sees the picture before the UI is drawn, but
+  before tone mapping, so its colours would have to be matched to the final picture first.
+- *Better graphics settings.* `CSettingsManager` can be changed live in data-only mode. Stock on
+  this base PS5: shadows 2, soft shadows 2, reflections 0, volumetrics 1/1, RT BVH 2, GI 1. Higher
+  levels are untested and may need memory the game does not have.
+
 ---
 
-## 7. Status and the one open problem
+## 7. Status
 
-A 30→60 frame generator runs on a retail XOM copy with no code cave. First on
-`2.4.2-fw14.16`, and since 2026-12-25 on v2.4.3b as `2.4.3b-fg1`: 2966 generated frames,
-0 skipped, 33.4 ms per rendered frame. It installs before the normal data-only session
-starts, which then accepts the hooked upscaler slot and holds the FPS cap at 30.
+As of 2026-12-25, `2.4.3b-fg9`, alpha quality. A 30→60 frame generator runs on a retail XOM copy
+with no code cave, first on `2.4.2-fw14.16`, since then on v2.4.3b. It installs before the normal
+data-only session starts, which then accepts the hooked upscaler slot and holds the FPS cap at
+30. The last sessions ran 11 and 15 minutes with one skipped frame each.
 
-What is left is picture quality: ghosting, uncovered areas and the UI (§6.6).
+- Tested on one console only (see the top). Base PS5 only.
+- The very first launch has to be repeated once (§6.1).
+- Next: §6.8. After that the leftovers in §6.6.

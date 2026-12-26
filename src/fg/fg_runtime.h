@@ -142,7 +142,7 @@ struct fg_rt_syms {
     /* +0x21c8..+0x226f (168 B): per-resolution shader descriptor d[2..15] table.
      * Row 0 = 4K (3840x2160), Row 1 = 1440p (2560x1440), Row 2 = 1080p (1920x1080).
      * Elements [0..13] map to dt[34..47] (d[2..15]):
-     *   [0]=1, [1]=out_w-1, [2]=out_h-1, [3]=0, [4]=(out_w*7)/38, [5]=(out_h*3)>>2,
+     *   [0]=1, [1]=out_w-1, [2]=out_h-1, [3]=0, [4]=right edge of the minimap box, [5]=(out_h*3)>>2,
      *   [6]=1.0f/out_w, [7]=1.0f/out_h, [8]=0.5f*out_w, [9]=0.5f*out_h (IEEE-754 bits),
      *   [10]=out_w, [11]=out_h, [12]=(out_w>>1)-24, [13]=(out_h>>1)-24. */
     uint32_t res_desc[3][14];

@@ -531,3 +531,17 @@ data-only session starts, which then accepts the hooked upscaler slot and holds 
 - Tested on one console only (see the top). Base PS5 only.
 - The very first launch has to be repeated once (§6.1).
 - Next: §6.8. After that the leftovers in §6.6.
+
+### Building and releasing
+
+`.github/workflows/fork-frame-generation.yml` is this fork's own Action. Upstream's `build.yml`
+stays as it is and disabled here: on `main` it would publish a "latest" release and rewrite
+`repo.json`.
+
+- **Push to `fg-dataonly`:** runs the four host tests, builds with `build.sh`, and attaches the
+  ELF to the run. Changes to `*.md` files alone do not start it.
+- **Actions → Frame Generation (fork) → Run workflow:** the same, then a pre-release tagged
+  `v<TOOL_VERSION>-alpha` or `-beta`. It refuses a version that is already out, so raise
+  `TOOL_VERSION` and `VT_VERSION` first.
+- The release text is `.github/frame-generation-release.md`. Keep its known problems current.
+- `./build.sh` on a PC does not run the host tests.

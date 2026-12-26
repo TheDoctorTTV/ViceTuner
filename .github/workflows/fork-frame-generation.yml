@@ -1,0 +1,104 @@
+name: Frame Generation (fork)
+
+# For this fork only, next to upstream's build.yml, which stays untouched and disabled here.
+#   push to fg-dataonly          -> tests + build, the ELF is attached to the run
+#   "Run workflow" on the branch -> the same, then an alpha or beta pre-release
+# Never marks a release as latest and never touches repo.json.
+
+on:
+  push:
+    branches: [fg-dataonly]
+    paths-ignore:
+      - '*.md'
+      - 'repo.json'
+      - 'icons.json'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Kind of pre-release'
+        type: choice
+        options: [alpha, beta]
+        default: alpha
+      changes:
+        description: 'What changed (optional, one line)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'TheDoctorTTV/ViceTuner'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev
+
+      # The same four host tests as upstream's build.yml
+      - name: Run host tests
+        run: |
+          FLAGS="-Wall -Wextra -Werror -Os -fsanitize=address,undefined -fno-omit-frame-pointer"
+          clang-18 -DHOST_TEST $FLAGS -Isrc -Isrc/core -Isrc/fg -Isrc/vt \
+            src/tests/test_resolution.c src/core/build_profile.c src/core/ps5_sys.c src/vt/vt_config.c \
+            src/vt/vt_timecycle.c src/vt/vt_camera.c src/vt/vt_antidowngrade.c \
+            -lm -o /tmp/test_resolution
+          /tmp/test_resolution
+          clang-18 $FLAGS -Isrc/lfc src/tests/test_lfc_sched.c -o /tmp/test_lfc_sched
+          /tmp/test_lfc_sched
+          clang-18 $FLAGS -Isrc/fg src/tests/test_fg_sched.c -o /tmp/test_fg_sched
+          /tmp/test_fg_sched
+          clang-18 -DHOST_TEST $FLAGS -Isrc -Isrc/core -Isrc/fg -Isrc/lfc -Isrc/vt \
+            src/tests/test_hardening.c src/core/build_profile.c src/core/heap_patch.c src/vt/vt_bridge.c src/vt/vt_config.c \
+            src/vt/vt_timecycle.c src/vt/vt_camera.c src/vt/vt_antidowngrade.c \
+            -lm -o /tmp/test_hardening
+          /tmp/test_hardening
+
+      # The same Docker build as on a PC
+      - name: Build the ELF
+        run: ./build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ViceTuner-FrameGen
+          path: src/ViceTuner_v*.elf
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fg-dataonly'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ViceTuner-FrameGen
+          path: dist
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+          CHANGES: ${{ inputs.changes }}
+        run: |
+          VER=$(sed -n 's/^#define TOOL_VERSION "\(.*\)"/\1/p' src/gtavi-unlockfps.c)
+          TAG="v${VER}-${CHANNEL}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG is already released. Raise TOOL_VERSION and VT_VERSION first."
+            exit 1
+          fi
+          ELF=$(ls dist/*.elf)
+          {
+            if [ -n "$CHANGES" ]; then printf '%s\n\n' "$CHANGES"; fi
+            cat .github/frame-generation-release.md
+            printf '\nSHA-256 of `%s`:\n`%s`\n' "$(basename "$ELF")" "$(sha256sum "$ELF" | cut -d' ' -f1)"
+          } > notes.md
+          gh release create "$TAG" "$ELF" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "ViceTuner ${VER} (${CHANNEL}): Frame Generation for retail copies" --notes-file notes.md

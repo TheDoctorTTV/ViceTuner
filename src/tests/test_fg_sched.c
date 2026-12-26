@@ -265,6 +265,7 @@ int main(void) {
         static const uint32_t pm4[74] = FG_PM4_INIT_TABLE;
         static const uint32_t rd[3][14] = FG_RES_DESC_TABLE;
         static const uint32_t widths[3] = { 3840u, 2560u, 1920u };
+        static const uint32_t mm_x[3] = { 940u, 627u, 470u }; /* minimap ends at 900, its icons at 932 (4K) */
         assert(pm4[0] == 0xc0027602u && pm4[1] == 0x20cu);
         assert(pm4[25] == 0xc0027602u && pm4[26] == 0x240u);
         assert(pm4[29] == 0xc0065800u && pm4[31] == 0x4u && pm4[36] == 0x53a0u);
@@ -274,7 +275,7 @@ int main(void) {
         for (i = 0; i < 3; i++) {
             uint32_t w = widths[i], h = (w * 9u) >> 4;
             assert(rd[i][0] == 1u && rd[i][1] == w - 1u && rd[i][2] == h - 1u && rd[i][3] == 0u);
-            assert(rd[i][4] == (w * 7u) / 38u && rd[i][5] == (h * 3u) >> 2);
+            assert(rd[i][4] == mm_x[i] && rd[i][5] == (h * 3u) >> 2);
             assert(rd[i][8] == fg_q8_to_f32_bits((int32_t)(w << 7)));
             assert(rd[i][9] == fg_q8_to_f32_bits((int32_t)(h << 7)));
             assert(rd[i][10] == w && rd[i][11] == h);

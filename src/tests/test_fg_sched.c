@@ -11,12 +11,12 @@
 
 /* ABI & scratchpad layout static invariants */
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16u, "fg_rt_ctrl must be 16 B");
-_Static_assert(sizeof(struct fg_rt_syms) == 5824u, "fg_rt_syms must be 5824 B");
+_Static_assert(sizeof(struct fg_rt_syms) == 6336u, "fg_rt_syms must be 6336 B");
 _Static_assert(offsetof(struct fg_rt_syms, shader_code) == 0x00a0u, "shader_code must be at +0x00a0");
-_Static_assert(sizeof(((struct fg_rt_syms *)0)->shader_code) == 5264u, "shader_code must be 5264 B");
-_Static_assert(offsetof(struct fg_rt_syms, pm4_init) == 0x1530u, "pm4_init must be at +0x1530");
-_Static_assert(offsetof(struct fg_rt_syms, res_desc) == 0x15f8u, "res_desc must be at +0x15f8");
-_Static_assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x16a0u, "fn_pad_read_state must be at +0x16a0");
+_Static_assert(sizeof(((struct fg_rt_syms *)0)->shader_code) == 5776u, "shader_code must be 5776 B");
+_Static_assert(offsetof(struct fg_rt_syms, pm4_init) == 0x1730u, "pm4_init must be at +0x1730");
+_Static_assert(offsetof(struct fg_rt_syms, res_desc) == 0x17f8u, "res_desc must be at +0x17f8");
+_Static_assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x18a0u, "fn_pad_read_state must be at +0x18a0");
 _Static_assert(sizeof(struct fg_rt_ctx) == 256u, "fg_rt_ctx must be 256 B");
 _Static_assert(sizeof(struct fg_held_slot) == 32u, "fg_held_slot must be 32 B");
 _Static_assert(FG_SCHED_OFF + sizeof(struct fg_pace_ctl) <= FG_DESC0_OFF,

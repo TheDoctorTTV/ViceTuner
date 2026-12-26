@@ -282,7 +282,7 @@ also points away from the data-only install.
   of its own, because GTA writing it during the `rwx` window is probably what left the
   settings page executable and so locked by the write guard (§5).
 
-The compiled shader may be 5264 bytes at most (`shader_code` in `fg_runtime.h`); fg2 used
+Up to fg5 the compiled shader could be 5264 bytes at most (`shader_code` in `fg_runtime.h`); fg2 used
 5248. A larger change needs that table to grow, which also moves normal-mode data.
 
 **Changes in `2.4.3b-fg3` (ran on the console; the restore worked on the first try):**
@@ -320,7 +320,7 @@ The shader and box are shared, so normal mode changes too.
 clean, and slow and medium turns are mostly intact. In fast turns near poles still double,
 and fences and trees tear. MOTION 2x was not recorded.
 
-**Changes in `2.4.3b-fg5` (not run yet):**
+**Changes in `2.4.3b-fg5` (ran on the console: better, both modes close):**
 
 - *Look ahead.* The shader took the motion of whatever is at a spot in the newest frame. A
   near object that was there halfway has already moved on, so its motion was never tried.
@@ -330,7 +330,28 @@ and fences and trees tear. MOTION 2x was not recorded.
 - To make room, the unused `diff_p` / `conf` values left the `dbg_mid` log line. The motion
   value next to them stays: `run_atw()` reads it.
 
-The shader is now 5260 of 5264 bytes.
+The shader was then 5260 of 5264 bytes.
+
+**What recordings of fg5 showed:** poles vanish where they cross plain sky. The shader holds
+any pixel that barely changed between two real frames, because that is how it finds UI, but
+plain sky does not change either. Measured on a lamp post in MOTION 2x: where the sky changed
+by less than about 0.07 (sum of RGB), the generated frame was the unmoved newest frame and
+the post was missing.
+
+**Changes in `2.4.3b-fg6` (not run yet):**
+
+- *Sky or UI.* A barely changed pixel keeps its motion if it looks the same on both sides
+  along that motion. The two places checked are `prev(p - d)` and `curr(p + d)`: the other
+  pair is where a passing object itself is, so checking there would hide it again.
+- *Leftover piece.* A source pixel that did not change is no longer refused as UI if it looks
+  like what this spot showed one real frame earlier.
+- `shader_code` grew from 5264 to 5776 bytes, so `fg_rt_syms` is 6336. In normal mode it lies
+  in the zero tail of RELRO, which has room on 01.003.001 (documented tail). On the older
+  builds it should fit up to the page end; the install refuses if that memory is not empty.
+- In a synthetic scene with poles crossing plain sky, wrong pixels fell from 3748 to 1070.
+  Fixed UI (a bar and text) had 8 wrong pixels over 22 cases, 0 before.
+
+Risk to watch for: large flat UI, such as health bars, can be taken for background.
 
 **Still open:**
 

@@ -277,6 +277,36 @@ fg_blend_main:
     v_cmp_gt_f32_e64 s[46:47], s70, v27 /* diff_p < 0.022 */
     s_and_b64 s[46:47], s[46:47], s[48:49]
     s_or_b64 vcc, vcc, s[46:47]
+
+    /* Plain sky does not change between frames either. Where it looks like p on both sides
+     * along the motion, this is flat background and not UI: keep its motion, so an object that
+     * passes over it is not dropped. Such an object is itself at prev(p + d) and curr(p - d),
+     * so look at the opposite pair. Off-screen reads as black and stays locked. */
+    s_and_b32 s40, s41, 3               /* midpoint passes only */
+    s_cbranch_scc0 .Lsky_done
+    v_sub_f32 v10, v4, v8
+    v_sub_f32 v11, v5, v9
+    v_add_f32 v12, v4, v8
+    v_add_f32 v13, v5, v9
+    v_cvt_u32_f32 v10, v10
+    v_cvt_u32_f32 v11, v11
+    v_cvt_u32_f32 v12, v12
+    v_cvt_u32_f32 v13, v13
+    image_load v[20:22], v[10:11], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* prev(p - d) */
+    image_load v[26:28], v[12:13], s[4:11]  dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* curr(p + d) */
+    s_waitcnt vmcnt(0)
+    v_sub_f32 v20, v20, v16
+    v_sub_f32 v21, v21, v17
+    v_sub_f32 v22, v22, v18
+    v_sub_f32 v26, v26, v16
+    v_sub_f32 v27, v27, v17
+    v_sub_f32 v28, v28, v18
+    v_max3_f32 v20, |v20|, |v21|, |v22|
+    v_max3_f32 v26, |v26|, |v27|, |v28|
+    v_max_f32 v20, v20, v26
+    v_cmp_gt_f32_e64 s[46:47], 0x3d23d70a, v20 /* both within 0.04 */
+    s_andn2_b64 vcc, vcc, s[46:47]
+.Lsky_done:
     v_cmp_gt_u32_e64 s[46:47], s54, v2  /* px < hud_mm_x */
     v_cmp_lt_u32_e64 s[48:49], s55, v3  /* py > hud_mm_y */
     s_and_b64 s[46:47], s[46:47], s[48:49]
@@ -754,6 +784,7 @@ fg_blend_main:
      * also keeps c00 = curr(xc, yc) in v[24:26] for P2b bilinear below. */
     image_load v[24:26], v[12:13], s[4:11]  dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* c00 */
     image_load v[27:29], v[12:13], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* prev(xc,yc) */
+    image_load v[6:8], v[2:3], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* prev(p) */
     s_waitcnt vmcnt(0)
     v_sub_f32 v20, v24, v27
     v_sub_f32 v21, v25, v28
@@ -768,6 +799,14 @@ fg_blend_main:
     s_or_b64 s[48:49], s[48:49], s[46:47]
     v_cndmask_b32_e64 v21, v21, s70, s[48:49]
     v_cmp_le_f32_e64 s[46:47], v21, v20
+    /* Unchanged, but it looks like what p showed before an object arrived: background, not UI.
+     * Without this the object's newest position stays behind as a ghost. */
+    v_sub_f32 v6, v24, v6
+    v_sub_f32 v7, v25, v7
+    v_sub_f32 v8, v26, v8
+    v_max3_f32 v6, |v6|, |v7|, |v8|
+    v_cmp_gt_f32_e64 s[48:49], s70, v6
+    s_or_b64 s[46:47], s[46:47], s[48:49]
     s_and_b64 vcc, vcc, s[46:47]
     s_and_b64 s[64:65], s[64:65], s[46:47] /* never drag UI along */
     s_or_b64  s[46:47], vcc, s[64:65]

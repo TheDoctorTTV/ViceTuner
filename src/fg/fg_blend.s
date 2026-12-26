@@ -217,7 +217,7 @@ fg_blend_main:
     image_load v[8:9], v[10:11], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc
     s_waitcnt vmcnt(0)
 
-    /* Diag: record raw (mvx, mvy) at (1600, 1000) to desc_va+0xd0 */
+    /* Record raw (mvx, mvy) at (1600, 1000) to desc_va+0xd0: run_atw() reads it back */
     v_cmp_eq_u32_e64 s[46:47], 1600, v2
     v_cmp_eq_u32_e64 s[48:49], 1000, v3
     s_and_b64 s[46:47], s[46:47], s[48:49]
@@ -357,8 +357,6 @@ fg_blend_main:
     v_cndmask_b32_e64 v24, v24, s70, s[48:49]
     v_cmp_le_f32 vcc, v24, v27          /* thresh <= diff_q */
     s_and_b64 vcc, vcc, s[46:47]
-    v_mov_b32 v14, 0                    /* diag reason: 0=ok, -1=GuardA/B, -2=Depth, -3=HUD, -4=Temp */
-    v_cndmask_b32 v14, -1.0, v14, vcc
 
     /* Depth Disocclusion Guard (reversed-Z): reject warp across character/hair/pole silhouettes
      *   max(d_p, d_q) <= 1.35 * min(d_p, d_q) + 0.0005 */
@@ -371,17 +369,12 @@ fg_blend_main:
     v_add_f32 v25, 0x399d4952, v25
     v_cmp_ge_f32_e64 s[46:47], v25, v24
     s_and_b64 vcc, vcc, s[46:47]
-    v_cmp_eq_f32_e64 s[46:47], 0, v14
-    s_andn2_b64 s[46:47], s[46:47], vcc
-    s_mov_b32 s40, -2.0           /* -2.0f */
-    v_cndmask_b32_e64 v14, v14, s40, s[46:47]
 .Lno_depth_guard:
 
     /* FSR 3 Camera-Pan Relaxation with 6 px deadzone (v31 now free after depth guard):
      *   v31 = min(0.12, 0.004 * max(0, |d_p| - 6.0))
      * Zero relaxation on character/hair (|d_p| <= 6 px), clean relaxation on fast camera pans. */
-    s_mov_b32 s40, 0x40c00000           /* 6.0 px deadzone */
-    v_sub_f32 v31, v26, s40
+    v_subrev_f32 v31, 0x40c00000, v26   /* 6.0 px deadzone */
     v_max_f32 v31, 0.0, v31
     v_mul_f32 v31, 0x3b83126f, v31
     v_min_f32 v31, 0x3da3d70a, v31
@@ -396,10 +389,6 @@ fg_blend_main:
     v_cmp_gt_u32_e64 s[48:49], 48, v26
     s_or_b64 s[46:47], s[46:47], s[48:49]
     s_andn2_b64 vcc, vcc, s[46:47]
-    v_cmp_eq_f32_e64 s[46:47], 0, v14
-    s_andn2_b64 s[46:47], s[46:47], vcc
-    s_mov_b32 s40, 0xc0400000           /* -3.0f (Guard C HUD) */
-    v_cndmask_b32_e64 v14, v14, s40, s[46:47]
 
     /* Temporal motion validation (PR #56):
      * Pixels rejected above already use curr(p); skip their temporal fetch. */
@@ -483,25 +472,10 @@ fg_blend_main:
     v_min_f32 v25, 0x3e3851ec, v25
     v_cmp_ge_f32_e64 s[46:47], v25, v24
     s_and_b64 vcc, vcc, s[46:47]
-    s_mov_b32 s40, -4.0           /* -4.0f (Temporal Validation) */
-    v_cndmask_b32 v14, s40, 0, vcc
 
 .Lrestore_exec:
     s_and_b64 vcc, vcc, exec
     s_mov_b64 exec, s[50:51]
-    v_cndmask_b32 v31, v14, 1.0, vcc
-
-    /* Diag: record (diff_p, conf) at (1600, 1000) to desc_va+0xd8 */
-    v_cmp_eq_u32_e64 s[46:47], 1600, v2
-    v_cmp_eq_u32_e64 s[48:49], 1000, v3
-    s_and_b64 s[46:47], s[46:47], s[48:49]
-    s_and_saveexec_b64 s[48:49], s[46:47]
-    s_cbranch_execz .Lskip_dbg2
-    v_mov_b32 v12, 0
-    global_store_dwordx2 v12, v[30:31], s[0:1] offset:0xd8
-    s_waitcnt_vscnt null, 0             /* retire store before restoring EXEC (gfx1013 VMEM->SALU hazard) */
-.Lskip_dbg2:
-    s_mov_b64 exec, s[48:49]
 
     /* Skip 3 extra bilinear taps when no lane in this Wave64 passed guards */
     s_cbranch_vccz .Lstore
@@ -559,6 +533,48 @@ fg_blend_main:
     v_add_f32_e64 v28, |v8|, |v9|
     v_cmp_le_f32 vcc, 0x3e800000, v28          /* vcc = 1 where |dx|+|dy| >= 0.25 */
     s_cbranch_vccz .Lbidi_static        /* static / HUD wave -> keep crisp curr(p) */
+
+    /* Look ahead: d is how frame N moves at p, but halfway a nearer object can be at p that has
+     * moved on since. Take the motion c found at p - d; if a nearer surface at p - c moves by c
+     * too, it does pass over p at the midpoint, so use its motion and depth instead. */
+    s_cmp_eq_u32 s42, 0
+    s_cbranch_scc1 .Lahead_done
+    s_mov_b64 s[60:61], vcc
+    v_sub_f32 v10, v4, v8
+    v_sub_f32 v11, v5, v9
+    v_mul_f32 v10, v10, v24
+    v_mul_f32 v11, v11, v25
+    v_cvt_u32_f32 v10, v10
+    v_cvt_u32_f32 v11, v11
+    image_load v[12:13], v[10:11], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc /* vel(p - d) */
+    s_waitcnt vmcnt(0)
+    v_mul_f32 v12, v12, v6              /* c.x */
+    v_mul_f32 v13, v13, v7              /* c.y */
+    v_sub_f32 v10, v4, v12
+    v_sub_f32 v11, v5, v13
+    v_mul_f32 v10, v10, v24
+    v_mul_f32 v11, v11, v25
+    v_cvt_u32_f32 v10, v10
+    v_cvt_u32_f32 v11, v11
+    image_load v[20:21], v[10:11], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc /* vel(p - c) */
+    image_load v14, v[10:11], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(p - c) */
+    s_waitcnt vmcnt(0)
+    v_mul_f32 v20, v20, v6
+    v_mul_f32 v21, v21, v7
+    v_sub_f32 v20, v20, v12
+    v_sub_f32 v21, v21, v13
+    v_add_f32_e64 v20, |v20|, |v21|
+    v_cmp_gt_f32_e64 s[46:47], 2.0, v20 /* moves by c as well (within 2 px) */
+    s_and_b64 vcc, vcc, s[46:47]
+    v_mul_f32 v21, 0x3f9c28f6, v15
+    v_cmp_gt_f32_e64 s[46:47], v14, v21 /* nearer than p */
+    s_and_b64 vcc, vcc, s[46:47]
+    v_cndmask_b32 v8, v8, v12, vcc
+    v_cndmask_b32 v9, v9, v13, vcc
+    v_cndmask_b32 v15, v15, v14, vcc
+    v_cndmask_b32 v30, v30, v24, vcc    /* v24 >= 0.16: never a static shadow candidate below */
+    s_mov_b64 vcc, s[60:61]
+.Lahead_done:
 
     /* Save static-on-screen shadow candidate mask (diff_p < 0.04f) in dead s[58:59] before
      * v30 is reused for fyc (blocks high-speed car shadow jittering & double-shadow ghosting). */
@@ -727,6 +743,7 @@ fg_blend_main:
     s_or_b64 s[46:47], s[46:47], s[48:49]
     s_and_b64 s[50:51], s[50:51], s[46:47]
 .Lbidi_no_dep_chk:
+    s_lshr_b32 s43, s52, 3              /* top_y = max_y >> 3 */
     s_or_b64  s[46:47], vcc, s[64:65]    /* curr_ok | curr_soft */
     s_or_b64  s[48:49], s[46:47], s[50:51]
     s_cbranch_scc0 .Lstore               /* early out if no lane needs curr_bi or prev_bi */
@@ -744,7 +761,6 @@ fg_blend_main:
     v_add_f32_e64 v20, |v20|, |v21|
     v_add_f32_e64 v20, v20, |v22|
     v_mov_b32 v21, s45                  /* 0.006 global Guard B */
-    s_lshr_b32 s43, s52, 3              /* top_y = max_y >> 3 */
     v_cmp_lt_u32_e64 s[48:49], s53, v13 /* yc > bot_y (bottom 12.5%) */
     v_cmp_lt_f32_e64 s[46:47], 0.5, v25 /* curr(q_curr).g > 0.5 (bright text/UI) */
     s_and_b64 s[48:49], s[48:49], s[46:47]
@@ -808,7 +824,6 @@ fg_blend_main:
     v_add_f32_e64 v6, |v6|, |v7|
     v_add_f32_e64 v6, v6, |v8|
     v_mov_b32 v7, s45                   /* 0.006 global Guard B */
-    s_lshr_b32 s43, s52, 3              /* top_y = max_y >> 3 */
     v_cmp_lt_u32_e64 s[48:49], s53, v11 /* yp > bot_y (bottom 12.5%) */
     v_cmp_lt_f32_e64 s[46:47], 0.5, v28 /* curr(q_prev).g > 0.5 (bright text/UI) */
     s_and_b64 s[48:49], s[48:49], s[46:47]

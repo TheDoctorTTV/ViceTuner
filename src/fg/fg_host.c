@@ -1329,11 +1329,11 @@ void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base, uint32_t weather_fix)
             }
         }
         {
-            float dbg[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            float dbg[2] = { 0.0f, 0.0f };
             if (!proc_read(pid, ctx.fg_buf_va + FG_SCRATCH_OFF + FG_DESC0_OFF + 0xd0ull,
                            (uint8_t *)dbg, sizeof(dbg))) {
-                logmsg("INFO", "fg_rt: dbg_mid(1600,1000) raw_mv=(%.2f,%.2f) diff_p=%.3f conf=%.2f",
-                       (double)dbg[0], (double)dbg[1], (double)dbg[2], (double)dbg[3]);
+                logmsg("INFO", "fg_rt: dbg_mid(1600,1000) raw_mv=(%.2f,%.2f)",
+                       (double)dbg[0], (double)dbg[1]);
             }
         }
     }

@@ -221,6 +221,8 @@ is worth rebuilding before guessing at timing again.
    included. Why it failed is not known; a kernel map changing during the lookup is a
    guess. fg3 tries up to 10 times, with the game stopped from the second try on, and logs
    what the set call returned and what reads back. The guard is unchanged.
+   In an fg4 launch, try 1 returned 0 (success) but the read back failed (-1); the retry
+   then passed. So at least there, reading back was what failed.
 
 ### 6.4 The generator itself
 
@@ -303,7 +305,7 @@ so the faults blink at 30 Hz.
   sky although both move together in a camera turn, and the car shadow rule holds the old
   pixel wherever the background barely changed.
 
-**Changes in `2.4.3b-fg4` (not run yet):**
+**Changes in `2.4.3b-fg4` (ran on the console):**
 
 - The minimap box ends at x = 940 (4K), 627 (1440p) and 470 (1080p).
 - If only one of the two source pixels lands in the minimap or reticle, the other is used.
@@ -313,6 +315,22 @@ so the faults blink at 30 Hz.
 - The car shadow rule needs the same depth on both sides, as for a shadow on the road.
 
 The shader and box are shared, so normal mode changes too.
+
+**What a recording of fg4 in Smooth 2x showed** (four camera turns checked): the minimap is
+clean, and slow and medium turns are mostly intact. In fast turns near poles still double,
+and fences and trees tear. MOTION 2x was not recorded.
+
+**Changes in `2.4.3b-fg5` (not run yet):**
+
+- *Look ahead.* The shader took the motion of whatever is at a spot in the newest frame. A
+  near object that was there halfway has already moved on, so its motion was never tried.
+  Now the motion found one step along is tested too, and used if a nearer surface with that
+  motion really passes over the spot. In a synthetic scene this cut wrong pixels in 5 of 13
+  cases (2612 to 2162 in total) and made none worse. It needs depth, like the depth checks.
+- To make room, the unused `diff_p` / `conf` values left the `dbg_mid` log line. The motion
+  value next to them stays: `run_atw()` reads it.
+
+The shader is now 5260 of 5264 bytes.
 
 **Still open:**
 

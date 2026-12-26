@@ -60,7 +60,7 @@ extern int vt_bridge_pause120_active(void);
 static inline int vt_bridge_pause120_active(void) { return 0; }
 #endif
 
-#define TOOL_VERSION "2.4.3b-fg8"
+#define TOOL_VERSION "2.4.3b-fg9"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -1852,7 +1852,7 @@ static int data_fg_launch(uint32_t pid) {
         return 0;
     }
     proc_restrict_writes_to_data(1); /* until the game exits */
-    data_fg_set_look(g_cfg.fg_mode, g_cfg.fg_enhanced_hud);
+    data_fg_set_look(g_cfg.fg_mode, g_cfg.fg_enhanced_hud, g_cfg.fg_classic);
     data_fg_begin(1, 1, data_mem_status() == DATA_MEM_SET);
     until = elapsed_ms() + DATA_FG_LAUNCH_MS;
     while (elapsed_ms() < until && proc_alive(pid)) {
@@ -1883,7 +1883,8 @@ static int data_fg_launch(uint32_t pid) {
 /* While a data-only session runs. */
 static void data_fg_hold(void) {
     struct data_fg_stats s;
-    data_fg_set_look(vt_bridge_config()->fg_mode, vt_bridge_config()->fg_enhanced_hud);
+    data_fg_set_look(vt_bridge_config()->fg_mode, vt_bridge_config()->fg_enhanced_hud,
+                     vt_bridge_config()->fg_classic);
     data_fg_tick(g_active_pid, g_active_base, elapsed_ms());
     data_fg_stats(&s);
     vt_bridge_set_data_fg((int)data_fg_status(), &s);

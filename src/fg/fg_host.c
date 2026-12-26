@@ -341,11 +341,11 @@ FG_HOST_TESTABLE void build_exec_cnt_stub(uint8_t out[32], uint64_t cnt_va, uint
 }
 
 #ifdef FG_PM4_INIT_TABLE
-/* Populate fg_rt_syms RELRO tables (pm4_init[50] + res_desc[3][14]) from the
+/* Populate fg_rt_syms RELRO tables (pm4_init[74] + res_desc[3][14]) from the
  * shared fg_runtime.h initializers so fg_runtime.c emits compute CBs and
  * resolution descriptors with zero XOM .rodata and minimal .text footprint. */
 FG_HOST_TESTABLE void fg_fill_syms_tables(struct fg_rt_syms *syms) {
-    static const uint32_t pm4_tpl[50] = FG_PM4_INIT_TABLE;
+    static const uint32_t pm4_tpl[74] = FG_PM4_INIT_TABLE;
     static const uint32_t res_tpl[3][14] = FG_RES_DESC_TABLE;
     _Static_assert(sizeof(pm4_tpl) == sizeof(syms->pm4_init),
                    "FG_PM4_INIT_TABLE size mismatch with fg_rt_syms.pm4_init");
@@ -353,6 +353,16 @@ FG_HOST_TESTABLE void fg_fill_syms_tables(struct fg_rt_syms *syms) {
                    "FG_RES_DESC_TABLE size mismatch with fg_rt_syms.res_desc");
     memcpy(syms->pm4_init, pm4_tpl, sizeof(syms->pm4_init));
     memcpy(syms->res_desc, res_tpl, sizeof(syms->res_desc));
+}
+
+/* Adds the two passes of the carried motion to the command template. */
+void fg_add_carry(struct fg_rt_syms *syms) {
+    static const uint32_t carry[] = FG_PM4_CARRY;
+    _Static_assert(sizeof(carry) == 23u * 4u, "FG_PM4_CARRY must fill the NOP exactly");
+    memcpy(&syms->pm4_init[FG_PM4_CARRY_AT], carry, sizeof(carry));
+}
+int fg_has_carry(const uint32_t *pm4) {
+    return pm4[FG_PM4_CARRY_AT] == 0xc0017602u;
 }
 #endif
 

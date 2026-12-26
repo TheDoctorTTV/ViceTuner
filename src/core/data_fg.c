@@ -27,6 +27,7 @@
 #define WARM_TRIES    2000u     /* x 1 ms */
 #define RESTORE_TRIES 10u /* about 15 ms each */
 #define TICK_MS       500u
+#define CARRY_PROVEN  600u      /* generated frames: 20 s */
 #define SUMMARY_MS    60000u
 #define MISSED_FRAMES 1200u     /* drawn frames without a registration: 40 s at 30 FPS */
 #define LATE_TRIES    20u
@@ -53,12 +54,17 @@ static struct {
     unsigned hot_n;
     int hot_done;
     uint32_t last_exec;
+    int carry;              /* this launch has the passes for the carried motion */
     int look_done;          /* g_look is what the runtime uses, or it could not be changed */
     struct data_fg_stats s;
 } g;
 
 /* The runtime reads this in front of its function table. Kept across sessions. */
 static struct fg_rt_ctrl g_look = { .fg_paused = 0u, .atw_disabled = 1u, .fg_mode = 1u, .pp_flags = FG_PP_DEPTH_HISTORY };
+
+static int g_classic;       /* the setting */
+static int g_carry_guard;   /* this payload made the guard file ... */
+static int g_carry_ran;     /* ... and the passes went to the GPU since */
 
 /* The set-up runs in its own thread so that a step that never returns cannot take the
  * dashboard down. The main thread only waits meanwhile: the kernel access is not made for two. */
@@ -92,15 +98,43 @@ void data_fg_begin(int want, int fresh_launch, int memory_ok) {
     g.st = DATA_FG_WAITING;
 }
 
-void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud) {
+void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud, uint32_t classic) {
     uint32_t mode = fg_mode == 3u ? 3u : 1u;
     uint32_t pp = mode == 3u ? (enhanced_hud ? 6u : 2u) << 24 : 0u; /* as vt_pack_fg_pp_flags() */
-    pp |= FG_PP_DEPTH_HISTORY;
+    if (classic && !g_classic)
+        remove(DATA_FG_CARRY_GUARD); /* the user gives it another chance */
+    g_classic = classic != 0u;
+    pp |= FG_PP_DEPTH_HISTORY | (g.carry && !g_classic ? FG_PP_CARRY : 0u);
     if (g_look.fg_mode == mode && g_look.pp_flags == pp)
         return;
     g_look.fg_mode = mode;
     g_look.pp_flags = pp;
     g.look_done = 0;
+}
+
+/* Whether this launch gets the carried motion. The guard comes first: if a pass brings the
+ * console down, the next launch has to know. */
+static void choose_method(void) {
+    FILE *f;
+    g.carry = 0;
+    if (g_carry_guard && !g_carry_ran)
+        remove(DATA_FG_CARRY_GUARD); /* the last launch never got that far */
+    g_carry_guard = g_carry_ran = 0;
+    if (!g_classic && access(DATA_FG_CARRY_GUARD, F_OK) == 0)
+        logmsg("WARN", "data_fg: the last launch with the new method did not last; using the classic one. "
+               "To try it again, switch Classic Method on, off, and start GTA again");
+    else if (!g_classic && (f = fopen(DATA_FG_CARRY_GUARD, "w")) != NULL) {
+        fsync(fileno(f));
+        fclose(f);
+        g_carry_guard = 1;
+        g.carry = 1;
+        fg_add_carry(&g_syms);
+    }
+    if (g.carry)
+        g_look.pp_flags |= FG_PP_CARRY;
+    else
+        g_look.pp_flags &= ~FG_PP_CARRY;
+    logmsg("INFO", "data_fg: method: %s", g.carry ? "carried motion" : "classic");
 }
 
 enum data_fg_state data_fg_status(void) { return g.st; }
@@ -135,6 +169,10 @@ static void setup_failed(const char *why) {
     if (g_job.give_up)
         return; /* already reported as stuck */
     logmsg("WARN", "data_fg: %s; Frame Generation stays off", why);
+    if (g_carry_guard) { /* nothing of it ever ran */
+        remove(DATA_FG_CARRY_GUARD);
+        g_carry_guard = 0;
+    }
     ps5_log_flush();
     g.st = DATA_FG_SETUP;
 }
@@ -421,6 +459,7 @@ static void install_steps(uint32_t pid, uint64_t base) {
         setup_failed("no import slot to start the code with");
         return;
     }
+    choose_method(); /* before the wait: after it every millisecond counts */
     if (!step("wait for the game to clear its memory", 1))
         return;
     if (!wait_for_wipe(pid, base)) {
@@ -575,8 +614,9 @@ static void push_look(uint32_t pid, uint64_t base) {
     if (!proc_read(pid, va, (uint8_t *)&back, sizeof(back)) && !memcmp(&back, &g_look, sizeof(back)))
         return;
     ok = write_checked(pid, va, &g_look, &back, sizeof(g_look));
-    logmsg(ok ? "OK" : "INFO", "data_fg: %s%s %s", g_look.fg_mode == 3u ? "MOTION 2x" : "Smooth 2x",
-           (g_look.pp_flags >> 26) & 1u ? " + Enhanced HUD" : "", ok ? "active" : "starts with the next game launch");
+    logmsg(ok ? "OK" : "INFO", "data_fg: %s%s, %s method %s", g_look.fg_mode == 3u ? "MOTION 2x" : "Smooth 2x",
+           (g_look.pp_flags >> 26) & 1u ? " + Enhanced HUD" : "",
+           g_look.pp_flags & FG_PP_CARRY ? "new" : "classic", ok ? "active" : "starts with the next game launch");
 }
 
 static void summary(uint32_t pid, const struct fg_rt_ctx *c) {
@@ -594,8 +634,9 @@ static void summary(uint32_t pid, const struct fg_rt_ctx *c) {
            sc.skip_late, sc.skip_pend, sc.skip_rc, c->swap_w, c->swap_h, c->reg_state);
     logmsg("INFO", "data_fg: rate %d, thread 0x%x, gpu 0x%x, setflip %u, submits %u, frame %u us",
            c->game_flip_rate, (unsigned)c->pace_thr_rc, (unsigned)c->gpu_rc1, sc.sf_calls, sc.dcb_calls, c->avg_dt_us);
-    logmsg("INFO", "data_fg: motion %ux%u, depth history %s", vel[0], vel[1],
-           hist[1] ? "in use" : hist[0] ? "saved, not used by this frame" : "off");
+    logmsg("INFO", "data_fg: motion %ux%u, depth history %s, method %s", vel[0], vel[1],
+           hist[1] ? "in use" : hist[0] ? "saved, not used by this frame" : "off",
+           g_look.pp_flags & FG_PP_CARRY ? "carried motion" : "classic");
 }
 
 static void watch(uint32_t pid, uint64_t base, unsigned long now) {
@@ -623,6 +664,13 @@ static void watch(uint32_t pid, uint64_t base, unsigned long now) {
                "state 0x%x, %ux%u)", (unsigned)c.fg_alloc_rc, (unsigned)c.fg_map_rc, (unsigned)c.fg_buf_rc,
                c.reg_state, c.swap_w, c.swap_h);
         ps5_log_flush();
+    }
+    if (g_carry_guard) {
+        g_carry_ran |= c.pending_seq != 0u;
+        if (c.fg_flip_cnt >= CARRY_PROVEN) {
+            remove(DATA_FG_CARRY_GUARD);
+            g_carry_guard = 0;
+        }
     }
     late_setflip(pid, base, &c);
     push_look(pid, base);
@@ -656,11 +704,15 @@ static void watch(uint32_t pid, uint64_t base, unsigned long now) {
 static void adopt(uint32_t pid, uint64_t base) {
     const struct vt_build_profile *p = vt_profile_get();
     uint64_t code = code_page(base), reg = 0, exec = 0;
+    uint32_t pm4[74] = { 0u };
     g.adopt = 0;
     if (!code || read64(pid, base + p->vo_reg_bufs2_got_rva, &reg) || reg != code + FG_ENTRY_REG_BUFS2 ||
         read64(pid, base + p->taa2u_exec_vtable_rva, &exec) || exec != code + FG_ENTRY_TAA2U_EXEC)
         return;
     g.setflip_ok = read_got(pid, base) && find_import(base, code + FG_ENTRY_DCB_SET_FLIP) != 0u;
+    if (!proc_read(pid, table_page(base) + SYMS_OFF + offsetof(struct fg_rt_syms, pm4_init),
+                   (uint8_t *)pm4, sizeof(pm4)))
+        g.carry = fg_has_carry(pm4);
     g.st = DATA_FG_HOOKED;
     g.in_game = 1;
     logmsg("OK", "data_fg: Frame Generation is already in the game%s", g.setflip_ok ? "" : ", SetFlip still missing");

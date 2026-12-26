@@ -55,12 +55,20 @@ struct data_fg_stats {
 #define DATA_FG_GUARD "/data/vicetuner/fg_trying"
 #endif
 
+/* Exists from the launch until the carried motion has drawn CARRY_PROVEN frames. Still there at
+ * the next launch: the game or the console went down with it, so that launch uses the classic
+ * method. Switching to the classic method and back clears it. */
+#ifndef DATA_FG_CARRY_GUARD
+#define DATA_FG_CARRY_GUARD "/data/vicetuner/fg_carry_trying"
+#endif
+
 /* Selects the build whose upscaler slots match, without waiting. 1 = found. */
 int data_fg_identify(uint32_t pid, uint64_t base);
 
 /* Picture settings, any time: Smooth 2x, or MOTION 2x when fg_mode is 3 (the other modes need
- * 120 Hz or the controller hook). enhanced_hud only matters in MOTION 2x. */
-void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud);
+ * 120 Hz or the controller hook). enhanced_hud only matters in MOTION 2x. classic: guess the
+ * motion as up to fg8 instead of carrying it. Switching it off needs a launch with it off. */
+void data_fg_set_look(uint32_t fg_mode, uint32_t enhanced_hud, uint32_t classic);
 
 /* Start of a session. memory_ok: the launch-time reservation worked. */
 void data_fg_begin(int want, int fresh_launch, int memory_ok);

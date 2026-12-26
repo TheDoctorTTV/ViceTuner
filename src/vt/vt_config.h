@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VT_VERSION      "2.4.3b-fg8"
+#define VT_VERSION      "2.4.3b-fg9"
 #define VT_DATA_DIR     "/data/vicetuner"
 #define VT_CONFIG_PATH  "/data/vicetuner/config.txt"
 #define VT_LEGACY_PATH  "/data/gtavi-unlockfps/fps.txt"
@@ -34,6 +34,7 @@ struct vt_config {
     uint32_t fg;              /* 0 = off, 1 = FrameGen (2, v2.0.0's VRR LFC, is read as lfc=1) */
     uint32_t fg_mode;         /* 0 = Low-Latency 2x, 1 = Smooth 2x, 2 = Smooth 3x, 3 = MOTION 2x */
     uint32_t fg_enhanced_hud; /* opt-in, MOTION only */
+    uint32_t fg_classic;      /* 0/1: data-only mode, guess motion as up to fg8 (default 0) */
     uint32_t fg_sharpness;    /* 0..100: Native PS5 GPU RCAS sharpening on generated frames */
     uint32_t fg_depth_fx;     /* 0 = off, 1 = foreground-only RCAS, 2 = depth-aware Photo DoF */
     uint32_t fg_dof_focus;    /* 0..100: reversed-Z focal plane distance for Depth DoF (default 50) */

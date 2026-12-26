@@ -349,6 +349,7 @@ const XOM_QUICK_CFG=[
   {k:'fg',l:'Frame Generation (Next Launch)',s:'Experimental 30 \u2192 60 for base PS5; holds the FPS cap at 30. Takes effect when GTA VI is started again',t:'sw',m:'base',live:1},
   {k:'fg_mode',l:'FrameGen Mode',s:'MOTION 2x leans toward the newer frame where the two disagree: less ghosting',t:'seg',vals:[1,3],names:['Smooth 2x','MOTION 2x'],m:'base',live:1,dis:()=>!+state.config.fg?'Enable Frame Generation first':''},
   {k:'fg_enhanced_hud',l:'Enhanced HUD',s:'MOTION 2x only. Also tracks HUD edges outside the minimap.',t:'sw',m:'base',live:1,dis:()=>+state.config.fg&&+state.config.fg_mode===3?'':'Select MOTION 2x with Frame Generation on'},
+  {k:'fg_classic',l:'Classic Method',s:'Off = new method: objects carry themselves to the new frame. On = the older guessing one (fg8). Going back to the new one needs a GTA launch with this off',t:'sw',m:'base',live:1,dis:()=>+state.config.fg?'':'Enable Frame Generation first'},
   {k:'res_pct',l:'Render Scale % (Live PSSR)',s:'Native PS5 Pro PSSR tiers via CSettingsManager (safe within stock VRAM)',t:'seg',vals:[0,50,60,65],names:['Stock','50%','59%','67%'],m:'pro',live:1},
   {k:'auto_fps',l:'Auto-FPS Dynamic LOD (Live)',s:'Smoothly lowers LOD Scale when live FPS drops below target',t:'seg',vals:[0,40,60],names:['OFF','40','60'],live:1},
   {k:'motion_blur',l:'Motion Blur (Live)',s:'OFF for sharper motion &amp; small GPU savings',t:'sw',live:1},
@@ -564,7 +565,7 @@ async function loadDiag(){
 document.getElementById('btnRefDiag').onclick=()=>loadDiag().then(()=>toast('Diagnostics refreshed'));
 document.getElementById('btnSaveCfg').onclick=()=>saveCfg('Saved to /data/vicetuner/config.txt');
 document.getElementById('btnResetCfg').onclick=async()=>{
-  Object.assign(state.config,{fps:60,fg:0,fg_mode:1,fg_enhanced_hud:0,fg_sharpness:0,fg_depth_fx:0,fg_dof_focus:50,reflex:0,atw:1,lfc:0,shortcuts:1,skip_intro:0,drs:0,refresh_hz:0,res_pct:50,output_res:0,close_fix:0,weather_fix:0,auto_fps:0,low_shadows:0,low_reflections:0,low_volumetric:0,low_bvh:0,lod_scale:0,motion_blur:1,pro_highres:0,base_highres:0,pro_rt_half:0,pro_taa2u:0});
+  Object.assign(state.config,{fps:60,fg:0,fg_mode:1,fg_enhanced_hud:0,fg_classic:0,fg_sharpness:0,fg_depth_fx:0,fg_dof_focus:50,reflex:0,atw:1,lfc:0,shortcuts:1,skip_intro:0,drs:0,refresh_hz:0,res_pct:50,output_res:0,close_fix:0,weather_fix:0,auto_fps:0,low_shadows:0,low_reflections:0,low_volumetric:0,low_bvh:0,lod_scale:0,motion_blur:1,pro_highres:0,base_highres:0,pro_rt_half:0,pro_taa2u:0});
   renderAllCfg();await saveCfg('Config reset to defaults');
 };
 document.getElementById('btnResetSliders').onclick=async()=>{await fetch('/api/preset',{method:'POST',body:'preset=0'});await loadStatus(true);toast('Sliders reset');};

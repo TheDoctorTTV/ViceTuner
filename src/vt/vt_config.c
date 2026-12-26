@@ -32,6 +32,7 @@ void vt_config_defaults(struct vt_config *cfg) {
     cfg->fg              = 0u;
     cfg->fg_mode         = 1u; /* default: Smooth bidirectional N-1 <-> N */
     cfg->fg_enhanced_hud = 0u;
+    cfg->fg_classic      = 0u;
     cfg->fg_sharpness    = 0u; /* default: OFF */
     cfg->fg_depth_fx     = 0u; /* default: OFF */
     cfg->fg_dof_focus    = 50u;
@@ -102,6 +103,7 @@ void vt_config_clamp(struct vt_config *cfg) {
     }
     if (cfg->fg_mode > 3u) cfg->fg_mode = 1u;
     cfg->fg_enhanced_hud = !!cfg->fg_enhanced_hud;
+    cfg->fg_classic = !!cfg->fg_classic;
     if (cfg->fg_sharpness > 100u) cfg->fg_sharpness = 100u;
     if (cfg->fg_depth_fx > 2u)    cfg->fg_depth_fx = 0u;
     if (cfg->fg_dof_focus > 100u) cfg->fg_dof_focus = 100u;
@@ -219,6 +221,7 @@ int vt_config_set_kv(struct vt_config *cfg, const char *key, const char *val) {
     else if (strcmp(key, "fg") == 0 || strcmp(key, "fg_probe") == 0) cfg->fg = v;
     else if (strcmp(key, "fg_mode") == 0)         cfg->fg_mode = v;
     else if (strcmp(key, "fg_enhanced_hud") == 0)  cfg->fg_enhanced_hud = v;
+    else if (strcmp(key, "fg_classic") == 0)       cfg->fg_classic = v;
     else if (strcmp(key, "fg_sharpness") == 0)    cfg->fg_sharpness = v;
     else if (strcmp(key, "fg_depth_fx") == 0)     cfg->fg_depth_fx = v;
     else if (strcmp(key, "fg_dof_focus") == 0)    cfg->fg_dof_focus = v;
@@ -310,6 +313,7 @@ int vt_config_save(const struct vt_config *cfg, const char *path) {
         "fg=%u\n"
         "fg_mode=%u\n"
         "fg_enhanced_hud=%u\n"
+        "fg_classic=%u\n"
         "fg_sharpness=%u\n"
         "fg_depth_fx=%u\n"
         "fg_dof_focus=%u\n"
@@ -332,7 +336,7 @@ int vt_config_save(const struct vt_config *cfg, const char *path) {
         cfg->skip_intro, cfg->motion_blur, cfg->pro_highres, cfg->pro_rt_half, cfg->pro_taa2u,
         cfg->low_shadows, cfg->low_reflections, cfg->low_volumetric,
         cfg->lod_scale, cfg->low_bvh, cfg->base_highres,
-        cfg->close_fix, cfg->weather_fix, cfg->fg, cfg->fg_mode, cfg->fg_enhanced_hud,
+        cfg->close_fix, cfg->weather_fix, cfg->fg, cfg->fg_mode, cfg->fg_enhanced_hud, cfg->fg_classic,
         cfg->fg_sharpness, cfg->fg_depth_fx, cfg->fg_dof_focus, cfg->reflex, cfg->atw, cfg->lfc, cfg->shortcuts,
         cfg->web_port, cfg->preset, cfg->auto_fps, cfg->drs,
         cfg->lod_lock, cfg->sky_fix, cfg->quality_lock,
@@ -373,7 +377,7 @@ int vt_config_to_json(const struct vt_config *cfg, char *buf, size_t cap) {
         "\"pro_highres\":%u,\"base_highres\":%u,\"pro_rt_half\":%u,\"pro_taa2u\":%u,"
         "\"low_shadows\":%u,\"low_reflections\":%u,\"low_volumetric\":%u,"
         "\"lod_scale\":%u,\"low_bvh\":%u,\"skip_intro\":%u,\"motion_blur\":%u,\"close_fix\":%u,"
-        "\"weather_fix\":%u,\"fg\":%u,\"fg_mode\":%u,\"fg_enhanced_hud\":%u,\"fg_sharpness\":%u,\"fg_depth_fx\":%u,\"fg_dof_focus\":%u,\"reflex\":%u,\"atw\":%u,\"lfc\":%u,\"shortcuts\":%u,"
+        "\"weather_fix\":%u,\"fg\":%u,\"fg_mode\":%u,\"fg_enhanced_hud\":%u,\"fg_classic\":%u,\"fg_sharpness\":%u,\"fg_depth_fx\":%u,\"fg_dof_focus\":%u,\"reflex\":%u,\"atw\":%u,\"lfc\":%u,\"shortcuts\":%u,"
         "\"web_port\":%u,\"preset\":%u,\"auto_fps\":%u,\"drs\":%u,"
         "\"lod_lock\":%u,\"sky_fix\":%u,\"quality_lock\":%u,"
         "\"no_vignette\":%u,\"no_grain\":%u,\"no_ca\":%u,\"no_lens_dist\":%u}",
@@ -381,7 +385,7 @@ int vt_config_to_json(const struct vt_config *cfg, char *buf, size_t cap) {
         cfg->pro_highres, cfg->base_highres, cfg->pro_rt_half, cfg->pro_taa2u,
         cfg->low_shadows, cfg->low_reflections, cfg->low_volumetric,
         cfg->lod_scale, cfg->low_bvh, cfg->skip_intro, cfg->motion_blur, cfg->close_fix,
-        cfg->weather_fix, cfg->fg, cfg->fg_mode, cfg->fg_enhanced_hud,
+        cfg->weather_fix, cfg->fg, cfg->fg_mode, cfg->fg_enhanced_hud, cfg->fg_classic,
         cfg->fg_sharpness, cfg->fg_depth_fx, cfg->fg_dof_focus, cfg->reflex, cfg->atw, cfg->lfc, cfg->shortcuts,
         cfg->web_port, cfg->preset, cfg->auto_fps, cfg->drs,
         cfg->lod_lock, cfg->sky_fix, cfg->quality_lock,

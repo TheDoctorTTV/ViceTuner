@@ -32,7 +32,7 @@ extern void     vt_bridge_test_rewind_fps_clock(unsigned long ms);
 
 /* ---- Compile-time ABI & scratchpad layout assertions (P2-7) ---- */
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16u, "fg_rt_ctrl size");
-_Static_assert(sizeof(struct fg_rt_syms) == 6592u, "fg_rt_syms size");
+_Static_assert(sizeof(struct fg_rt_syms) == 8848u, "fg_rt_syms size");
 _Static_assert(sizeof(struct fg_rt_ctx) == 256u, "fg_rt_ctx size");
 _Static_assert(FG_RT_CTX_RVA + sizeof(struct fg_rt_ctx) <= LFC_RT_CTX_RVA,
                "fg_rt_ctx overlaps lfc_rt_ctx");
@@ -1022,20 +1022,20 @@ static void test_fg_host_helpers(void) {
     }
 
 #ifdef FG_PM4_INIT_TABLE
-    /* 7. fg_fill_syms_tables() RELRO pm4_init[50] + res_desc[3][14] ABI check */
+    /* 7. fg_fill_syms_tables() RELRO pm4_init[74] + res_desc[3][14] ABI check */
     {
         struct fg_rt_syms syms;
         memset(&syms, 0, sizeof(syms));
         fg_fill_syms_tables(&syms);
-        assert(offsetof(struct fg_rt_syms, pm4_init) == 0x1830u);
-        assert(offsetof(struct fg_rt_syms, res_desc) == 0x18f8u);
-        assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x19a0u);
+        assert(offsetof(struct fg_rt_syms, pm4_init) == 0x20a0u);
+        assert(offsetof(struct fg_rt_syms, res_desc) == 0x21c8u);
+        assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x2270u);
         assert(syms.pm4_init[0]  == 0xc0027602u); /* SET_SH_REG COMPUTE_PGM_LO/HI */
         assert(syms.pm4_init[31] == 0x00000004u); /* ACQUIRE_MEM 1 KB range COHER_SIZE */
         assert(syms.pm4_init[36] == 0x000053a0u); /* ACQUIRE_MEM ranged GL2_INV + GL1/GLV/GLK/GLM */
-        assert(syms.pm4_init[42] == 0xc0064900u); /* PKT3_RELEASE_MEM */
-        assert(syms.pm4_init[43] == 0x0620e528u); /* CS_DONE EOP + GL2_WB (no GL2_INV) + GL1/GLV/GLM */
-        assert(syms.pm4_init[44] == 0x23010000u); /* P2-1 INT_SEL=3 write confirm */
+        assert(syms.pm4_init[65] == 0xc0064900u); /* PKT3_RELEASE_MEM */
+        assert(syms.pm4_init[66] == 0x0620e528u); /* CS_DONE EOP + GL2_WB (no GL2_INV) + GL1/GLV/GLM */
+        assert(syms.pm4_init[67] == 0x23010000u); /* P2-1 INT_SEL=3 write confirm */
         assert(syms.res_desc[0][1] == 3839u && syms.res_desc[0][2] == 2159u); /* 4K */
         assert(syms.res_desc[1][1] == 2559u && syms.res_desc[1][2] == 1439u); /* 1440p */
         assert(syms.res_desc[2][1] == 1919u && syms.res_desc[2][2] == 1079u); /* 1080p */

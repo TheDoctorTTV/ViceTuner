@@ -34,6 +34,8 @@ uint64_t fg_runtime_cave_va(uint32_t pid, uint64_t base);
 struct fg_rt_syms;
 int            fg_build_syms(uint32_t pid, uint64_t base, uint32_t output_res,
                              struct fg_rt_syms *syms);
+void           fg_add_carry(struct fg_rt_syms *syms);  /* data-only: the carried-motion passes */
+int            fg_has_carry(const uint32_t *pm4);
 const uint8_t *fg_runtime_blob(size_t *len);
 uint64_t       fg_setflip_sym(uint32_t pid); /* 0 = libSceAgc is not loaded yet */
 

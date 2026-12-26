@@ -11,12 +11,12 @@
 
 /* ABI & scratchpad layout static invariants */
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16u, "fg_rt_ctrl must be 16 B");
-_Static_assert(sizeof(struct fg_rt_syms) == 6592u, "fg_rt_syms must be 6592 B");
+_Static_assert(sizeof(struct fg_rt_syms) == 8848u, "fg_rt_syms must be 8848 B");
 _Static_assert(offsetof(struct fg_rt_syms, shader_code) == 0x00a0u, "shader_code must be at +0x00a0");
-_Static_assert(sizeof(((struct fg_rt_syms *)0)->shader_code) == 6032u, "shader_code must be 6032 B");
-_Static_assert(offsetof(struct fg_rt_syms, pm4_init) == 0x1830u, "pm4_init must be at +0x1830");
-_Static_assert(offsetof(struct fg_rt_syms, res_desc) == 0x18f8u, "res_desc must be at +0x18f8");
-_Static_assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x19a0u, "fn_pad_read_state must be at +0x19a0");
+_Static_assert(sizeof(((struct fg_rt_syms *)0)->shader_code) == 8192u, "shader_code must be 8192 B");
+_Static_assert(offsetof(struct fg_rt_syms, pm4_init) == 0x20a0u, "pm4_init must be at +0x20a0");
+_Static_assert(offsetof(struct fg_rt_syms, res_desc) == 0x21c8u, "res_desc must be at +0x21c8");
+_Static_assert(offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x2270u, "fn_pad_read_state must be at +0x2270");
 _Static_assert(sizeof(struct fg_rt_ctx) == 256u, "fg_rt_ctx must be 256 B");
 _Static_assert(sizeof(struct fg_held_slot) == 32u, "fg_held_slot must be 32 B");
 _Static_assert(FG_SCHED_OFF + sizeof(struct fg_pace_ctl) <= FG_DESC0_OFF,
@@ -260,16 +260,17 @@ int main(void) {
                ((w4 >> 16) & 0x3u) == 3u && ((w4 >> 24) & 0xffu) == 0xa5u);
     }
 
-    /* Verify host-populated pm4_init[50] & res_desc[3][14] tables (P2-1 + 4K/1440p/1080p). */
+    /* Verify host-populated pm4_init[74] & res_desc[3][14] tables (P2-1 + 4K/1440p/1080p). */
     {
-        static const uint32_t pm4[50] = FG_PM4_INIT_TABLE;
+        static const uint32_t pm4[74] = FG_PM4_INIT_TABLE;
         static const uint32_t rd[3][14] = FG_RES_DESC_TABLE;
         static const uint32_t widths[3] = { 3840u, 2560u, 1920u };
         assert(pm4[0] == 0xc0027602u && pm4[1] == 0x20cu);
         assert(pm4[25] == 0xc0027602u && pm4[26] == 0x240u);
         assert(pm4[29] == 0xc0065800u && pm4[31] == 0x4u && pm4[36] == 0x53a0u);
-        assert(pm4[37] == 0xc0031502u && pm4[40] == 1u && pm4[41] == 5u);
-        assert(pm4[42] == 0xc0064900u && pm4[43] == 0x0620e528u && pm4[44] == 0x23010000u);
+        assert(pm4[37] == 0xc0151000u); /* NOP over 38..59 */
+        assert(pm4[60] == 0xc0031502u && pm4[63] == 1u && pm4[64] == 5u);
+        assert(pm4[65] == 0xc0064900u && pm4[66] == 0x0620e528u && pm4[67] == 0x23010000u);
         for (i = 0; i < 3; i++) {
             uint32_t w = widths[i], h = (w * 9u) >> 4;
             assert(rd[i][0] == 1u && rd[i][1] == w - 1u && rd[i][2] == h - 1u && rd[i][3] == 0u);

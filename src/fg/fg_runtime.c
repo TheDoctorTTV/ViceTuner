@@ -183,22 +183,26 @@ static inline void fill_swap_tsharp(uint32_t *t, uint64_t va,
     t[5] = 0x00700000u;
     *(uint64_t *)(void *)(t + 6) = 0ull;
 }
-/* Emit exact 50-dword GFX10 MEC compute PM4 packet stream into cb[0..49]
- * from host-populated fg_rt_syms.pm4_init[50] template + 9 dynamic dwords. */
+/* Emit exact 73-dword GFX10 MEC compute PM4 packet stream into cb[0..72]
+ * from host-populated fg_rt_syms.pm4_init[] template + 12 dynamic dwords. */
 static inline void emit_fg_cb(uint32_t *cb, const uint32_t *tpl, uint64_t sh_va,
                               uint64_t desc_va, uint64_t f_va,
                               uint32_t out_w, uint32_t out_h, uint32_t seq) {
     __asm__("" : "+r"(cb));
-    copydw(cb, tpl, 50u);
+    copydw(cb, tpl, 73u);
     *(uint64_t *)(void *)(cb + 2)  = sh_va >> 8;
     *(uint64_t *)(void *)(cb + 27) = desc_va;
-    uint32_t *cb2 = cb + 32;
+    uint32_t *cb2 = cb + 48; /* keeps every offset below in one byte */
     __asm__("" : "+r"(cb2));
-    *(uint64_t *)(void *)(cb2 + 1)  = desc_va >> 8;
-    cb2[6]  = out_w >> 3;
-    cb2[7]  = out_h >> 3;
-    *(uint64_t *)(void *)(cb2 + 13) = f_va;
-    cb2[15] = seq;
+    *(uint64_t *)(void *)(cb2 - 15) = desc_va >> 8;
+    uint32_t pgm = (uint32_t)(sh_va >> 8);
+    cb2[-9] = pgm + (FG_CLEAR_PGM >> 8);
+    cb2[1]  = pgm + (FG_CARRY_PGM >> 8);
+    cb2[11] = pgm;
+    cb2[13] = out_w >> 3;
+    cb2[14] = out_h >> 3;
+    *(uint64_t *)(void *)(cb2 + 20) = f_va;
+    cb2[22] = seq;
 }
 static FG_NOINLINE uint64_t sleep_until(const struct fg_rt_syms *s, uint64_t target,
                                         const volatile uint32_t *abort_flag) {
@@ -628,7 +632,7 @@ static FG_NOINLINE uint32_t dispatch_fg_compute(const struct fg_rt_syms *s, stru
          * from desc_va; 0 = none. The older half counts only if it is the frame just before. */
         d[22] = 0u;
         d[23] = 0u;
-        if (dep_ok && (pp & FG_PP_DEPTH_HISTORY) && vel_w * vel_h <= FG_HIST_BYTES / 4u) {
+        if (dep_ok && (pp & FG_PP_DEPTH_HISTORY) && vel_w * vel_h <= FG_HIST_BYTES / 2u) {
             uint32_t *hist = (uint32_t *)(uintptr_t)(scratch_va + FG_HIST_OFF);
             uint32_t frame = __atomic_load_n(&sched->held_head, __ATOMIC_RELAXED);
             uint32_t size = (vel_w << 16) | vel_h;
@@ -647,7 +651,7 @@ static FG_NOINLINE uint32_t dispatch_fg_compute(const struct fg_rt_syms *s, stru
     __asm__ volatile("sfence" ::: "memory");
     struct agc_submit_info info;
     info.cmd_va = cb_va;
-    info.num_dwords = 50u;
+    info.num_dwords = 73u;
     info.flags = 0u;
     c->gpu_rc1 = ((fn_agc_compute_t)(uintptr_t)s->fn_agc_compute)(0x48u, &info);
     if (c->gpu_rc1 == 0) {

@@ -13,7 +13,9 @@
  *     +0x90: u32 max_y (out_h - 1), hud_top_y, hud_mm_x, hud_mm_y
  *     +0xa0: f32 inv_out_w, inv_out_h, half_out_w, half_out_h
  *     +0xb0: u32 hud_br_x, hud_br_y, ret_x0, ret_y0
- *     +0xd8: u32 depth history offsets from desc_table_va: this frame (write), previous (read)
+ *     +0xd8: u32 depth history offsets from desc_table_va: this frame (write), previous (read),
+ *            half floats. The splat buffer of fg_carry_main follows 16 MB after the first half.
+ *     +0xcc: shader flags, see fg_shader_flags()
  *   s2     = workgroup_id_x
  *   s3     = workgroup_id_y
  *   v0     = local_id_x (0..7)
@@ -171,8 +173,9 @@ fg_blend_main:
     s_cmp_eq_u32 s72, 0
     s_cbranch_scc1 .Lhist_saved
     v_mad_u32_u24 v8, v11, s36, v10
-    v_lshl_add_u32 v8, v8, 2, s72
-    global_store_dword v8, v15, s[0:1]
+    v_lshl_add_u32 v8, v8, 1, s72
+    v_cvt_f16_f32 v9, v15
+    global_store_short v8, v9, s[0:1]
 .Lhist_saved:
     /* Pick coordinate (v10, v11) with maximum depth (nearest foreground surface) */
     v_cmp_gt_f32 vcc, v21, v20
@@ -288,12 +291,68 @@ fg_blend_main:
     s_and_b64 s[46:47], s[46:47], s[48:49]
     s_or_b64 vcc, vcc, s[46:47]
 
+    s_mov_b64 s[82:83], vcc             /* unchanged, for the carry step below */
+
     /* Plain sky does not change between frames either. Where it looks like p on both sides
      * along the motion, this is flat background and not UI: keep its motion, so an object that
      * passes over it is not dropped. Such an object is itself at prev(p + d) and curr(p - d),
      * so look at the opposite pair. Off-screen reads as black and stays locked. */
     s_and_b32 s40, s41, 3               /* midpoint passes only */
     s_cbranch_scc0 .Lsky_done
+    s_bitcmp1_b32 s41, 22
+    s_cbranch_scc0 .Lsky_along
+    /* With carried motion: flat in at least three of four directions, 29 px away at 4K. Letters
+     * and bars are thinner than that one way or the other, sky and walls are not, and one side
+     * may well be the object that passes. */
+    s_lshr_b32 s40, s39, 7
+    v_add_nc_u32 v10, s40, v2
+    v_sub_nc_u32 v11, v2, s40
+    v_add_nc_u32 v12, s40, v3
+    v_sub_nc_u32 v13, v3, s40
+    v_mov_b32 v20, v10
+    v_mov_b32 v21, v3
+    v_mov_b32 v22, v11
+    v_mov_b32 v23, v3
+    v_mov_b32 v26, v2
+    v_mov_b32 v27, v12
+    v_mov_b32 v28, v2
+    v_mov_b32 v29, v13
+    image_load v[10:12], v[20:21], s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* right */
+    image_load v[20:22], v[22:23], s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* left */
+    s_waitcnt vmcnt(0)
+    v_sub_f32 v10, v10, v16
+    v_sub_f32 v11, v11, v17
+    v_sub_f32 v12, v12, v18
+    v_max3_f32 v10, |v10|, |v11|, |v12|
+    v_cmp_gt_f32_e64 s[46:47], 0x3d23d70a, v10
+    v_sub_f32 v20, v20, v16
+    v_sub_f32 v21, v21, v17
+    v_sub_f32 v22, v22, v18
+    v_max3_f32 v20, |v20|, |v21|, |v22|
+    v_cmp_gt_f32_e64 s[48:49], 0x3d23d70a, v20
+    image_load v[10:12], v[26:27], s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* below */
+    image_load v[20:22], v[28:29], s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* above */
+    s_waitcnt vmcnt(0)
+    v_sub_f32 v10, v10, v16
+    v_sub_f32 v11, v11, v17
+    v_sub_f32 v12, v12, v18
+    v_max3_f32 v10, |v10|, |v11|, |v12|
+    v_cmp_gt_f32_e64 s[50:51], 0x3d23d70a, v10
+    v_sub_f32 v20, v20, v16
+    v_sub_f32 v21, v21, v17
+    v_sub_f32 v22, v22, v18
+    v_max3_f32 v20, |v20|, |v21|, |v22|
+    v_cmp_gt_f32_e64 s[60:61], 0x3d23d70a, v20
+    s_and_b64 s[76:77], s[46:47], s[48:49]
+    s_or_b64 s[46:47], s[46:47], s[48:49]
+    s_and_b64 s[48:49], s[50:51], s[60:61]
+    s_or_b64 s[50:51], s[50:51], s[60:61]
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    s_and_b64 s[76:77], s[76:77], s[50:51]
+    s_or_b64 s[46:47], s[46:47], s[76:77]
+    s_andn2_b64 vcc, vcc, s[46:47]
+    s_branch .Lsky_done
+.Lsky_along:
     v_sub_f32 v10, v4, v8
     v_sub_f32 v11, v5, v9
     v_add_f32 v12, v4, v8
@@ -326,12 +385,14 @@ fg_blend_main:
     v_max_u32 v26, v26, v27
     v_cmp_gt_u32_e64 s[46:47], 48, v26
     s_or_b64 vcc, vcc, s[46:47]
+    s_mov_b64 s[80:81], vcc             /* held: UI, minimap or reticle */
     v_cndmask_b32 v8, v8, v14, vcc
     v_cndmask_b32 v9, v9, v14, vcc
 
     /* Mode selector at desc_va+0xcc: bits[1:0] = 0 (Low-Latency), 1 (Smooth 2x t=0.5),
      * 2 (Smooth 3x t=0.333), 3 (Smooth 3x t=0.667); bits[15:8]=RCAS, [17:16]=depth_fx, [31:24]=dof_focus. */
     /* Preserve MOTION, Enhanced HUD and PQ bits only for the midpoint pass. */
+    s_and_b32 s78, s41, 0x400000        /* bit 22: the carry pass ran, use its result */
     s_and_b32 s41, s41, 0x380003
     s_cbranch_scc1 .Lbidi_path
 
@@ -570,6 +631,133 @@ fg_blend_main:
      * Guard C (HUD zones) + Depth Disocclusion Guard + 4-tap subpixel bilinear
      * on both prev(p+d) and curr(p-d) + strict 0.10 color match -> clean curr(p) fallback. */
 .Lbidi_path:
+    s_cmp_eq_u32 s78, 0
+    s_cbranch_scc1 .Lno_carry
+
+    /* Carried motion (fg_carry_main): the splat buffer already says which texel of frame N lies
+     * over p halfway, nearest first. Take its motion and depth instead of looking for them.
+     * Unchanged pixels over something that hardly moves stay held: nothing tells UI and
+     * background apart there, and an object passing behind UI must not be drawn over it. */
+    v_add_f32_e64 v28, |v8|, |v9|
+    v_cmp_gt_f32_e64 s[46:47], 4.0, v28
+    s_and_b64 s[46:47], s[46:47], s[82:83]
+    s_or_b64 s[80:81], s[80:81], s[46:47]
+    s_and_b32 s74, s72, 0x7fffff
+    s_add_u32 s74, s74, 0x1000000       /* splat buffer, behind both depth halves */
+    v_mul_f32 v10, v4, v24
+    v_mul_f32 v11, v5, v25
+    v_cvt_u32_f32 v10, v10
+    v_cvt_u32_f32 v11, v11
+    v_mad_u32_u24 v12, v11, s36, v10
+    v_lshl_add_u32 v12, v12, 2, s74
+    global_load_dword v20, v12, s[0:1] glc dlc
+    s_waitcnt vmcnt(0)
+    v_cmp_eq_u32 vcc, 0, v20
+    s_cbranch_vccz .Lcarry_found
+
+    /* Nothing landed here: this spot was just uncovered. Look left, down, right and up for the
+     * first texel that has something and take the farthest of the four, the background. */
+    v_mov_b32 v21, -1
+    s_mov_b32 s75, 1
+    s_mov_b32 s76, 0
+    s_mov_b32 s79, 4
+.Lhole_dir:
+    v_mov_b32 v22, 0
+    s_mov_b32 s77, 1
+.Lhole_step:
+    s_mul_i32 s40, s75, s77
+    s_mul_i32 s43, s76, s77
+    v_add_nc_u32 v26, s40, v10
+    v_add_nc_u32 v27, s43, v11
+    v_cmp_gt_u32_e64 s[46:47], s36, v26
+    v_cmp_gt_u32_e64 s[48:49], s37, v27
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    v_cndmask_b32_e64 v28, 0, v26, s[46:47]
+    v_cndmask_b32_e64 v29, 0, v27, s[46:47]
+    v_mad_u32_u24 v28, v29, s36, v28
+    v_lshl_add_u32 v28, v28, 2, s74
+    global_load_dword v28, v28, s[0:1] glc dlc
+    s_waitcnt vmcnt(0)
+    v_cmp_eq_u32_e64 s[48:49], 0, v22   /* first one only */
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    v_cndmask_b32_e64 v22, v22, v28, s[46:47]
+    v_cndmask_b32_e64 v13, v13, v26, s[46:47]
+    v_cndmask_b32_e64 v14, v14, v27, s[46:47]
+    s_add_u32 s77, s77, s77
+    s_cmp_le_u32 s77, 64
+    s_cbranch_scc1 .Lhole_step
+    v_sub_nc_u32 v22, v22, 1            /* nothing found becomes the largest value */
+    v_cmp_lt_u32_e64 s[46:47], v22, v21
+    v_cndmask_b32_e64 v21, v21, v22, s[46:47]
+    v_cndmask_b32_e64 v0, v0, v13, s[46:47]
+    v_cndmask_b32_e64 v1, v1, v14, s[46:47]
+    s_sub_u32 s40, 0, s76               /* next direction: a quarter turn */
+    s_mov_b32 s76, s75
+    s_mov_b32 s75, s40
+    s_sub_u32 s79, s79, 1
+    s_cmp_lg_u32 s79, 0
+    s_cbranch_scc1 .Lhole_dir
+    v_add_nc_u32 v21, 1, v21
+    v_cndmask_b32 v20, v20, v21, vcc
+    v_cndmask_b32 v10, v10, v0, vcc
+    v_cndmask_b32 v11, v11, v1, vcc
+    v_mov_b32 v0, v2                    /* source of the pixel again, for RCAS/DoF */
+    v_mov_b32 v1, v3
+.Lcarry_found:
+    v_cmp_ne_u32_e64 s[60:61], 0, v20
+    s_andn2_b64 s[60:61], s[60:61], s[80:81]
+    v_bfe_u32 v12, v20, 8, 9            /* where it came from: target + (x - 256, y - 128) */
+    v_and_b32 v13, 0xff, v20
+    v_add_nc_u32 v10, v10, v12
+    v_add_nc_u32 v11, v11, v13
+    v_sub_nc_u32 v10, v10, 0x100
+    v_sub_nc_u32 v11, v11, 0x80
+    image_load v[12:13], v[10:11], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc /* its motion c */
+    image_load v22, v[10:11], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* its depth */
+    s_waitcnt vmcnt(0)
+    v_mul_f32 v12, v12, v6
+    v_mul_f32 v13, v13, v7
+    v_add_f32_e64 v20, |v12|, |v13|
+    v_cmp_nge_f32 vcc, 0x44960000, v20  /* sentinel: no motion */
+    v_cndmask_b32_e64 v12, v12, 0, vcc
+    v_cndmask_b32_e64 v13, v13, 0, vcc
+    /* Shadow rule, as in the look-ahead below: only on one flat surface */
+    v_mul_f32 v10, 0.5, v12
+    v_mul_f32 v11, 0.5, v13
+    v_sub_f32 v10, v4, v10
+    v_sub_f32 v11, v5, v11
+    v_mul_f32 v10, v10, v24
+    v_mul_f32 v11, v11, v25
+    v_cvt_u32_f32 v10, v10
+    v_cvt_u32_f32 v11, v11
+    image_load v14, v[10:11], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(p - c/2) */
+    s_waitcnt vmcnt(0)
+    v_add_f32 v14, v14, v14
+    v_add_f32 v20, v15, v22
+    v_sub_f32 v14, v14, v20
+    v_sub_f32 v20, v15, v22
+    v_mul_f32 v21, 0x3cf5c28f, v15
+    v_fma_f32 v21, 0.5, |v20|, v21
+    v_cmp_lt_f32_e64 s[46:47], v21, |v14|
+    v_mul_f32 v21, 1.5, v15
+    v_cmp_gt_f32_e64 s[48:49], v22, v21
+    s_or_b64 s[46:47], s[46:47], s[48:49]
+    v_cndmask_b32_e64 v30, v30, v24, s[46:47]
+    v_sub_f32 v20, v12, v8
+    v_sub_f32 v21, v13, v9
+    v_add_f32_e64 v20, |v20|, |v21|
+    v_cmp_lt_f32_e64 s[46:47], 2.0, v20 /* another surface than p's own */
+    s_and_b64 s[46:47], s[46:47], s[60:61]
+    v_cndmask_b32_e64 v8, v8, v12, s[60:61]
+    v_cndmask_b32_e64 v9, v9, v13, s[60:61]
+    v_cndmask_b32_e64 v15, v15, v22, s[60:61]
+    v_add_f32_e64 v28, |v8|, |v9|
+    v_cmp_le_f32 vcc, 0x3e800000, v28
+    s_or_b64 vcc, vcc, s[46:47]         /* or it stands still, but p's own does not */
+    s_andn2_b64 vcc, vcc, s[80:81]
+    s_cbranch_vccz .Lbidi_static
+    s_branch .Lahead_done
+.Lno_carry:
     v_add_f32_e64 v28, |v8|, |v9|
     v_cmp_le_f32 vcc, 0x3e800000, v28          /* vcc = 1 where |dx|+|dy| >= 0.25 */
     s_cbranch_vccz .Lbidi_static        /* static / HUD wave -> keep crisp curr(p) */
@@ -774,6 +962,7 @@ fg_blend_main:
     s_andn2_b64 s[50:51], vcc, s[60:61] /* prev_ok = motion>=0.25 & !(oob_prev | GuardC) */
     s_andn2_b64 vcc,      vcc, s[2:3]   /* curr_ok = motion>=0.25 & !(oob_curr | GuardC) */
     s_mov_b64 s[64:65], vcc             /* curr_soft: may be moved if both strict checks fail */
+    s_mov_b64 s[86:87], s[50:51]        /* the older side can be shown at all */
     s_cmp_eq_u32 s42, 0
     s_cbranch_scc1 .Lbidi_no_dep_ld
     image_load v31, v[28:29], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc /* depth(q_curr) */
@@ -781,9 +970,11 @@ fg_blend_main:
     s_cmp_eq_u32 s73, 0
     s_cbranch_scc1 .Lbidi_no_dep_ld
     v_mad_u32_u24 v22, v27, s36, v26    /* the real thing: the previous frame's own depth there */
-    v_lshl_add_u32 v22, v22, 2, s73
+    v_lshl_add_u32 v22, v22, 1, s73
     s_waitcnt vmcnt(0)
-    global_load_dword v23, v22, s[0:1] glc dlc
+    global_load_ushort v23, v22, s[0:1] glc dlc
+    s_waitcnt vmcnt(0)
+    v_cvt_f32_f16 v23, v23
 .Lbidi_no_dep_ld:
     s_waitcnt vmcnt(0)
 
@@ -939,6 +1130,7 @@ fg_blend_main:
      * while keeping p00 = prev(xp, yp) in v[20:22] for P2a bilinear below. */
     image_load v[20:22], v[10:11], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* p00 = prev(xp,yp) */
     image_load v[27:29], v[10:11], s[4:11]  dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* curr(xp,yp) */
+    image_load v[12:14], v[2:3],   s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D glc dlc /* prev(p) */
     s_waitcnt vmcnt(0)
     v_sub_f32 v6, v27, v20
     v_sub_f32 v7, v28, v21
@@ -953,10 +1145,17 @@ fg_blend_main:
     s_or_b64 s[48:49], s[48:49], s[46:47]
     v_cndmask_b32_e64 v7, v7, s70, s[48:49]
     v_cmp_le_f32_e64 s[46:47], v7, v6
+    v_sub_f32 v12, v20, v12             /* or background after all, as on the other side */
+    v_sub_f32 v13, v21, v13
+    v_sub_f32 v14, v22, v14
+    v_max3_f32 v12, |v12|, |v13|, |v14|
+    v_cmp_gt_f32_e64 s[48:49], s70, v12
+    s_or_b64 s[46:47], s[46:47], s[48:49]
+    s_and_b64 s[86:87], s[86:87], s[46:47]
     s_and_b64 s[50:51], s[50:51], s[46:47]
 
     /* P2a: 4-tap bilinear of prev(q_prev) using p00 in v[20:22], (xp, yp) in (v10, v11), (fxp, fyp) in (v4, v5). */
-    s_and_b64 s[46:47], s[50:51], exec
+    s_or_b64 s[46:47], s[50:51], s[64:65]
     s_cbranch_scc0 .Lbidi_p2a_done
     v_add_nc_u32 v6, 1, v10
     v_min_u32 v6, s39, v6               /* xp1 */
@@ -1085,6 +1284,7 @@ fg_blend_main:
     s_andn2_b64 s[68:69], s[50:51], s[66:67] /* prev_only */
     s_or_b64 s[66:67], s[66:67], s[50:51]
     s_andn2_b64 s[64:65], s[64:65], s[66:67] /* curr_soft */
+    s_and_b64 s[84:85], s[64:65], s[86:87]   /* fade: neither side is certain, both can be shown */
     s_andn2_b64 vcc, vcc, s[48:49]         /* clear curr_ok -> crisp curr(p) */
     s_andn2_b64 s[46:47], s[46:47], s[48:49] /* clear both_ok too (no 50/50 shadow ghost) */
     s_or_b64 vcc, vcc, s[64:65]            /* use_curr = curr_ok | curr_soft */
@@ -1130,6 +1330,18 @@ fg_blend_main:
     v_cndmask_b32_e64 v17, v17, v21, s[48:49]
     v_cndmask_b32_e64 v18, v18, v22, s[48:49]
     s_andn2_b64 s[48:49], s[48:49], s[46:47] /* suppress RCAS on prev_bi-only lanes (not both_ok) */
+    s_cmp_eq_u32 s78, 0
+    s_cbranch_scc1 .Lno_fade
+    v_add_f32 v6, v24, v20
+    v_add_f32 v7, v25, v21
+    v_add_f32 v8, v26, v22
+    v_mul_f32 v6, 0.5, v6
+    v_mul_f32 v7, 0.5, v7
+    v_mul_f32 v8, 0.5, v8
+    v_cndmask_b32_e64 v16, v16, v6, s[84:85]
+    v_cndmask_b32_e64 v17, v17, v7, s[84:85]
+    v_cndmask_b32_e64 v18, v18, v8, s[84:85]
+.Lno_fade:
     v_cndmask_b32_e64 v16, v16, v28, s[46:47]
     v_cndmask_b32_e64 v17, v17, v29, s[46:47]
     v_cndmask_b32_e64 v18, v18, v30, s[46:47]
@@ -1421,4 +1633,139 @@ fg_blend_main:
 .Lstore_final:
     s_waitcnt lgkmcnt(0)
     image_store v[16:19], v[2:3], s[20:27] dmask:0xf dim:SQ_RSRC_IMG_2D glc slc
+    s_endpgm
+
+/* ---- Extra passes for data-only mode, run before the main one on the motion grid ---- */
+
+/* Empties the splat buffer. */
+.org 0x1c00                          /* FG_CLEAR_PGM */
+fg_clear_main:
+    s_load_dword s72, s[0:1], 0xd8 glc dlc
+    s_load_dword s41, s[0:1], 0xcc glc dlc
+    s_load_dwordx2 s[36:37], s[0:1], 0x80 glc dlc
+    s_waitcnt lgkmcnt(0)
+    s_cmp_eq_u32 s72, 0
+    s_cbranch_scc1 .Lclear_end
+    s_bitcmp1_b32 s41, 22
+    s_cbranch_scc0 .Lclear_end
+    s_lshl_b32 s2, s2, 3
+    s_lshl_b32 s3, s3, 3
+    v_add_nc_u32 v2, s2, v0
+    v_add_nc_u32 v3, s3, v1
+    s_and_b32 s74, s72, 0x7fffff
+    s_add_u32 s74, s74, 0x1000000
+    v_cmp_gt_u32_e64 s[46:47], s36, v2
+    v_cmp_gt_u32_e64 s[48:49], s37, v3
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    v_mad_u32_u24 v4, v3, s36, v2
+    v_lshl_add_u32 v4, v4, 2, s74
+    v_mov_b32 v5, 0
+    s_and_saveexec_b64 s[48:49], s[46:47]
+    s_cbranch_execz .Lclear_end
+    global_store_dword v4, v5, s[0:1]
+    s_waitcnt_vscnt null, 0             /* the next pass must find it in memory */
+.Lclear_end:
+    s_endpgm
+
+/* Every texel of frame N moves itself half a frame back and signs in where it lands. The four
+ * texels around the exact spot all get it, so a surface that grows does not tear open.
+ * Entry: depth as half float << 17 | (x - target x + 256) << 8 | (y - target y + 128), so the
+ * largest value is the nearest surface. Farther than 255 x 127 texels does not fit: left out. */
+.org 0x1d00                          /* FG_CARRY_PGM */
+fg_carry_main:
+    s_load_dword s72, s[0:1], 0xd8 glc dlc
+    s_load_dword s41, s[0:1], 0xcc glc dlc
+    s_load_dwordx2 s[36:37], s[0:1], 0x80 glc dlc
+    s_load_dwordx8 s[8:15], s[0:1], 0x60 glc dlc
+    s_load_dwordx8 s[16:23], s[0:1], 0xe0 glc dlc
+    s_waitcnt lgkmcnt(0)
+    s_cmp_eq_u32 s72, 0
+    s_cbranch_scc1 .Lcarry_end
+    s_bitcmp1_b32 s41, 22
+    s_cbranch_scc0 .Lcarry_end
+    s_lshl_b32 s2, s2, 3
+    s_lshl_b32 s3, s3, 3
+    v_add_nc_u32 v2, s2, v0
+    v_add_nc_u32 v3, s3, v1
+    s_and_b32 s74, s72, 0x7fffff
+    s_add_u32 s74, s74, 0x1000000
+    v_cmp_gt_u32_e64 s[24:25], s36, v2
+    v_cmp_gt_u32_e64 s[26:27], s37, v3
+    s_and_b64 s[24:25], s[24:25], s[26:27]
+    image_load v[4:5], v[2:3], s[8:15]  dmask:0x3 dim:SQ_RSRC_IMG_2D glc dlc
+    image_load v6,     v[2:3], s[16:23] dmask:0x1 dim:SQ_RSRC_IMG_2D glc dlc
+    s_waitcnt vmcnt(0)
+    v_mul_f32 v4, 0.5, v4
+    v_mul_f32 v5, 0.5, v5
+    s_mov_b32 s40, 0x44480000           /* 800 texels: sentinel or NaN -> no motion */
+    v_cmp_nge_f32_e64 s[28:29], s40, |v4|
+    v_cmp_nge_f32_e64 s[30:31], s40, |v5|
+    s_or_b64 s[28:29], s[28:29], s[30:31]
+    v_cndmask_b32_e64 v4, v4, 0, s[28:29]
+    v_cndmask_b32_e64 v5, v5, 0, s[28:29]
+    v_cvt_f32_u32 v7, v2
+    v_cvt_f32_u32 v8, v3
+    v_add_f32 v4, v7, v4                /* exact target */
+    v_add_f32 v5, v8, v5
+    v_add_f32 v7, 0x3f7ae148, v4              /* a second texel only if it really reaches it */
+    v_add_f32 v8, 0x3f7ae148, v5
+    v_floor_f32 v4, v4
+    v_floor_f32 v5, v5
+    v_floor_f32 v7, v7
+    v_floor_f32 v8, v8
+    v_cvt_i32_f32 v4, v4                /* x0 */
+    v_cvt_i32_f32 v5, v5                /* y0 */
+    v_cvt_i32_f32 v7, v7                /* x1 */
+    v_cvt_i32_f32 v8, v8                /* y1 */
+    v_sub_nc_u32 v9, v2, v4
+    v_sub_nc_u32 v10, v2, v7
+    v_sub_nc_u32 v11, v3, v5
+    v_sub_nc_u32 v12, v3, v8
+    v_add_nc_u32 v9, 0x100, v9
+    v_add_nc_u32 v10, 0x100, v10
+    v_add_nc_u32 v11, 0x80, v11
+    v_add_nc_u32 v12, 0x80, v12
+    v_cmp_gt_u32_e64 s[28:29], s36, v4  /* x0 usable: on the grid and in range */
+    v_cmp_gt_u32_e64 s[30:31], 0x200, v9
+    s_and_b64 s[28:29], s[28:29], s[30:31]
+    v_cmp_gt_u32_e64 s[32:33], s36, v7  /* x1 */
+    v_cmp_gt_u32_e64 s[30:31], 0x200, v10
+    s_and_b64 s[32:33], s[32:33], s[30:31]
+    v_cmp_gt_u32_e64 s[34:35], s37, v5  /* y0 */
+    v_cmp_gt_u32_e64 s[30:31], 0x100, v11
+    s_and_b64 s[34:35], s[34:35], s[30:31]
+    v_cmp_gt_u32_e64 s[42:43], s37, v8  /* y1 */
+    v_cmp_gt_u32_e64 s[30:31], 0x100, v12
+    s_and_b64 s[42:43], s[42:43], s[30:31]
+    s_and_b64 s[34:35], s[34:35], s[24:25]
+    s_and_b64 s[42:43], s[42:43], s[24:25]
+    v_lshlrev_b32 v9, 8, v9
+    v_lshlrev_b32 v10, 8, v10
+    v_cvt_f16_f32 v6, v6
+    v_lshlrev_b32 v6, 17, v6
+    v_or3_b32 v13, v6, v9, v11          /* x0 y0 */
+    v_or3_b32 v14, v6, v10, v11         /* x1 y0 */
+    v_or3_b32 v15, v6, v9, v12          /* x0 y1 */
+    v_or3_b32 v16, v6, v10, v12         /* x1 y1 */
+    v_mad_u32_u24 v17, v5, s36, v4
+    v_mad_u32_u24 v18, v5, s36, v7
+    v_mad_u32_u24 v19, v8, s36, v4
+    v_mad_u32_u24 v20, v8, s36, v7
+    v_lshl_add_u32 v17, v17, 2, s74
+    v_lshl_add_u32 v18, v18, 2, s74
+    v_lshl_add_u32 v19, v19, 2, s74
+    v_lshl_add_u32 v20, v20, 2, s74
+    s_and_b64 exec, s[28:29], s[34:35]
+    global_atomic_umax v17, v13, s[0:1]
+    s_waitcnt_vscnt null, 0             /* before changing EXEC (gfx1013 VMEM->SALU hazard) */
+    s_and_b64 exec, s[32:33], s[34:35]
+    global_atomic_umax v18, v14, s[0:1]
+    s_waitcnt_vscnt null, 0
+    s_and_b64 exec, s[28:29], s[42:43]
+    global_atomic_umax v19, v15, s[0:1]
+    s_waitcnt_vscnt null, 0
+    s_and_b64 exec, s[32:33], s[42:43]
+    global_atomic_umax v20, v16, s[0:1]
+    s_waitcnt_vscnt null, 0             /* the blend must find it in memory */
+.Lcarry_end:
     s_endpgm

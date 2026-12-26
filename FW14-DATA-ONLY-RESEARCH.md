@@ -382,7 +382,7 @@ Normal mode has no history: 98 to 78, but objects passing a slow background got 
 9130, no more shards. Left: signs and trunks split in two, ghost edges beside the car, and a
 speckled edge on moving shadows.
 
-**Changes in `2.4.3b-fg8` (not run yet):**
+**Changes in `2.4.3b-fg8` (ran on the console: 1 skipped frame in 24500):**
 
 - *Ghost edges.* fg7 took two depths up to 1.5x apart for one surface, to let a fast road
   pass. A sign near a wall fits that too. In the older frame it is now 1.1x, or 1.5x if the
@@ -398,6 +398,44 @@ speckled edge on moving shadows.
 Simulated (18 scenes, wrong pixels per 1000, fg7 to fg8): MOTION 2x 58.8 to 27.2, Smooth 2x
 52.4 to 20.7, MOTION 2x without history as in normal mode 73.2 to 45.0. Shadow pixels wrong
 at 18 to 60 m/s: 10 to 57 before, 0 after. One MOTION 2x scene got slightly worse (7.0 to 7.4).
+
+**What a recording of fg8 showed:** large split objects mostly gone. In fast turns thin
+things against the sky still break into specks, a seam shows near the screen edge, and there
+is some ghosting beside the character.
+
+**`2.4.3b-fg9`: carried motion, a different method (not run yet)**
+
+Until fg8 every output pixel guessed which surface lies over it halfway. Now each texel of the
+newest frame carries itself there. Three dispatches in one command buffer, with a wait for the
+GPU between them (`FG_PM4_CARRY`):
+
+1. `fg_clear_main` empties the splat buffer.
+2. `fg_carry_main`: every texel moves half a frame back and signs in at the four texels around
+   its target with an atomic max of `depth << 17 | offset`, so the nearest surface wins.
+3. `fg_blend_main` reads which texel lies over the pixel and takes its motion and depth. An
+   empty spot was just uncovered: it takes the farthest neighbour, so the background. Both
+   sides are then checked against each frame's own depth, as before.
+
+- *UI.* An unchanged pixel is UI unless the picture is flat around it in at least three of four
+  directions (sky, walls). Letters and bars are thinner than that. Unchanged pixels over
+  something that hardly moves are always held: with a still camera nothing tells UI from
+  background, and an object passing behind UI must not be drawn over it.
+- *Shadows.* The fg8 rule, unchanged: only on one flat surface.
+- *Soft fade.* Where neither side passes its checks, both are averaged instead of picking one.
+- *Memory.* Depth history is now half floats: 2 x 8 MB, then 16 MB for the splat buffer.
+- *Classic Method* in the dashboard brings the fg8 method back, live. The extra passes are only
+  in the command buffer if GTA was started with it off, so going back needs a new launch.
+- *Guard.* `/data/vicetuner/fg_carry_trying` exists until 600 frames were generated. If it is
+  still there at the next launch, the last one did not survive and the classic method is used.
+- `shader_code` is 8192 bytes (shader 8004), `fg_rt_syms` 8848. Normal mode has a NOP where the
+  passes would be, so its only change is one more background check on the older frame.
+- Motion of more than 255 x 127 texels per half frame does not fit and counts as empty.
+
+Simulated (26 scenes with UI, soft edges and diagonal motion; wrong pixels per 1000, fg8 to
+fg9): MOTION 2x 34.5 to 13.4, Smooth 2x 28.4 to 7.1. UI: at most 3 per 1000 wrong, 10 before.
+Shadow pixels wrong: 0. Four MOTION 2x scenes (player in front, sign on a plain wall) got
+about 1 per 1000 worse.
+GPU time is not known.
 
 **Still open:**
 

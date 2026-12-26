@@ -228,7 +228,7 @@ static const struct vt_build_profile g_profiles[] = {
         .fg_rt_ctx_rva = 0x0dba2f80u,
         .lfc_rt_ctx_rva = 0x0dba3080u,
 
-        /* Host-written / game-read-only tables in zeroed PH3 RELRO tail (0x0a349ba0..0x0a34b5a0) */
+        /* Host-written / game-read-only tables in zeroed PH3 RELRO tail (0x0a349ba0..0x0a34be70) */
         .force120_sym_rva = 0x0a349ba0u,
         .vt_drs_scale_rva = 0x0a349bc0u,
         .fg_rt_ctrl_rva = 0x0a349bd0u,

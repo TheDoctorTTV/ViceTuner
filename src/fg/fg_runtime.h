@@ -45,21 +45,30 @@
 #define FG_DESC0_OFF           0x0500ull   /* 256-byte descriptor table slot 0 */
 #define FG_DESC1_OFF           0x0600ull   /* 256-byte descriptor table slot 1 */
 #define FG_SLOT_TD_OFF         0x0700ull   /* 4x64 B per-held_q-slot vel_td+dep_td snapshots */
-#define FG_SHADER_OFF          0x0800ull   /* 256-byte aligned gfx1013 compute ISA (up to 6 KB) */
-#define FG_CB0_OFF             0x2000ull   /* 4 KB PM4 command buffer slot 0 */
-#define FG_CB1_OFF             0x3000ull   /* 4 KB PM4 command buffer slot 1 */
-#define FG_HIST_OFF            0x4000ull   /* u32 size, frame: what the depth history holds */
+#define FG_SHADER_OFF          0x0800ull   /* 256-byte aligned gfx1013 compute ISA (up to 10 KB) */
+#define FG_CB0_OFF             0x3000ull   /* 4 KB PM4 command buffer slot 0 */
+#define FG_CB1_OFF             0x4000ull   /* 4 KB PM4 command buffer slot 1 */
+#define FG_HIST_OFF            0x5000ull   /* u32 size, frame: what the depth history holds */
 
 /* Depth history (data-only mode): buf[3]'s 32 MB hold the depth of the last two real frames
- * instead of a picture, so Smooth/MOTION 2x then draw into buf[2] only. Never with 3x. */
+ * instead of a picture, so Smooth/MOTION 2x then draw into buf[2] only. Never with 3x.
+ *   +0 MB, +8 MB: depth as half floats, one frame each;  +16 MB: splat buffer, u32 per texel */
 #define FG_PP_DEPTH_HISTORY    (1u << 27)
-#define FG_HIST_BYTES          0x01000000u /* one frame of R32F depth, up to 4 M texels */
+#define FG_HIST_BYTES          0x00800000u /* one frame, up to 4 M texels */
+
+/* Carried motion: two extra passes on the motion grid run before the blend. Every texel of the
+ * newest frame moves itself half a frame back into the splat buffer, the nearest one wins, and
+ * the blend reads there what lies over each pixel. Needs the depth history and the PM4 with
+ * FG_PM4_CARRY in it. */
+#define FG_PP_CARRY            (1u << 28)
+#define FG_CLEAR_PGM           0x1c00u     /* in shader_code; .org in fg_blend.s */
+#define FG_CARRY_PGM           0x1d00u
 
 struct fg_rt_ctrl {
     uint32_t fg_paused;        /* +0x00: 0 = active, 1 = paused live (no restart) */
     uint32_t atw_disabled;     /* +0x04: 0 = ATW active (default), 1 = ATW off live */
     uint32_t fg_mode;          /* +0x08: 0 = Low-Latency (N+0.5), 1 = Smooth 2x, 2 = Smooth 3x, 3 = MOTION 2x */
-    uint32_t pp_flags;         /* +0x0c: [7:0]=sharp, [15:8]=depth_fx, [23:16]=dof_focus, [24]=reflex, [25]=motion, [26]=enhanced HUD, [27]=depth history */
+    uint32_t pp_flags;         /* +0x0c: [7:0]=sharp, [15:8]=depth_fx, [23:16]=dof_focus, [24]=reflex, [25]=motion, [26]=enhanced HUD, [27]=depth history, [28]=carried motion */
 };
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16, "fg_rt_ctrl must be 16 bytes");
 
@@ -85,9 +94,11 @@ static inline uint32_t fg_swap_flags(const void *attr) {
 }
 
 /* Shader flags 19:21 apply only to the 2x midpoint, never the real
- * post-processing pass or either phase of Smooth 3x. Bit 3 selects a buffer. */
+ * post-processing pass or either phase of Smooth 3x. Bit 3 selects a buffer.
+ * Flag 22 (carried motion) is only ever set in data-only mode, which has no other phases. */
 static inline uint32_t fg_shader_flags(uint32_t phase, uint32_t pp, uint32_t sdr) {
-    uint32_t word = (phase & 3u) | ((phase & 4u) << 16) | ((pp << 8) & 0xff03ff00u);
+    uint32_t word = (phase & 3u) | ((phase & 4u) << 16) | ((pp << 8) & 0xff03ff00u) |
+                    ((pp >> 6) & 0x400000u);
     if ((phase & 7u) == 1u && (pp & (1u << 25)))
         word |= ((pp >> 6) & 0x180000u) | (sdr ? 0u : (1u << 21));
     return word;
@@ -119,35 +130,36 @@ struct fg_rt_syms {
     uint32_t inv_out_h_bits;   /* +0x8c: IEEE-754 bits of 1.0f / out_h */
     uint32_t half_out_w_bits;  /* +0x90: IEEE-754 bits of 0.5f * out_w */
     uint32_t half_out_h_bits;  /* +0x94: IEEE-754 bits of 0.5f * out_h */
-    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 6032) */
+    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 8192) */
     uint32_t tsc_khz;          /* +0x9c: CPU TSC frequency in kHz (for submit_tsc wait) */
-    uint8_t  shader_code[6032];/* +0x00a0..+0x182f: PS5 Oberon gfx1013 ISA binary */
-    /* +0x1830..+0x18f7 (200 B): 50-dword GFX10 MEC async compute PM4 template.
+    uint8_t  shader_code[8192];/* +0x00a0..+0x209f: PS5 Oberon gfx1013 ISA binary */
+    /* +0x20a0..+0x21c7 (296 B): 73-dword GFX10 MEC async compute PM4 template + 1 unused.
      * Runtime patches 9 dynamic dwords per dispatch:
-     *   [2]=sh_va>>8, [3]=sh_va>>40, [27]=desc_va lo, [28]=desc_va hi,
-     *   [38]=out_w>>3, [39]=out_h>>3, [45]=fence_va lo, [46]=fence_va hi, [47]=seq. */
-    uint32_t pm4_init[50];
-    /* +0x18f8..+0x199f (168 B): per-resolution shader descriptor d[2..15] table.
+     *   [2]=sh_va>>8, [3]=sh_va>>40, [27]=desc_va lo, [28]=desc_va hi, [33]=desc_va>>8,
+     *   [39]/[49]/[59]=clear/carry/blend pass >>8, [61]=out_w>>3, [62]=out_h>>3,
+     *   [68]=fence_va lo, [69]=fence_va hi, [70]=seq. */
+    uint32_t pm4_init[74];
+    /* +0x21c8..+0x226f (168 B): per-resolution shader descriptor d[2..15] table.
      * Row 0 = 4K (3840x2160), Row 1 = 1440p (2560x1440), Row 2 = 1080p (1920x1080).
      * Elements [0..13] map to dt[34..47] (d[2..15]):
      *   [0]=1, [1]=out_w-1, [2]=out_h-1, [3]=0, [4]=(out_w*7)/38, [5]=(out_h*3)>>2,
      *   [6]=1.0f/out_w, [7]=1.0f/out_h, [8]=0.5f*out_w, [9]=0.5f*out_h (IEEE-754 bits),
      *   [10]=out_w, [11]=out_h, [12]=(out_w>>1)-24, [13]=(out_h>>1)-24. */
     uint32_t res_desc[3][14];
-    uint64_t fn_pad_read_state;/* +0x19a0: libScePad scePadReadState (for ATW) */
-    uint64_t fn_unreg_bufs;    /* +0x19a8: libSceVideoOut sceVideoOutUnregisterBuffers */
-    uint64_t fn_submit_dcb;    /* +0x19b0: libSceAgcDriver sceAgcDriverSubmitDcb */
-    uint64_t fn_dcb_set_flip;  /* +0x19b8: libSceAgc sceAgcDcbSetFlip */
+    uint64_t fn_pad_read_state;/* +0x2270: libScePad scePadReadState (for ATW) */
+    uint64_t fn_unreg_bufs;    /* +0x2278: libSceVideoOut sceVideoOutUnregisterBuffers */
+    uint64_t fn_submit_dcb;    /* +0x2280: libSceAgcDriver sceAgcDriverSubmitDcb */
+    uint64_t fn_dcb_set_flip;  /* +0x2288: libSceAgc sceAgcDcbSetFlip */
 };
-_Static_assert(sizeof(struct fg_rt_syms) == 6592, "fg_rt_syms must be 6592 bytes");
-_Static_assert(__builtin_offsetof(struct fg_rt_syms, pm4_init) == 0x1830u,
-               "pm4_init must be at +0x1830");
-_Static_assert(__builtin_offsetof(struct fg_rt_syms, res_desc) == 0x18f8u,
-               "res_desc must be at +0x18f8");
-_Static_assert(__builtin_offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x19a0u,
-               "fn_pad_read_state must remain at +0x19a0");
+_Static_assert(sizeof(struct fg_rt_syms) == 8848, "fg_rt_syms must be 8848 bytes");
+_Static_assert(__builtin_offsetof(struct fg_rt_syms, pm4_init) == 0x20a0u,
+               "pm4_init must be at +0x20a0");
+_Static_assert(__builtin_offsetof(struct fg_rt_syms, res_desc) == 0x21c8u,
+               "res_desc must be at +0x21c8");
+_Static_assert(__builtin_offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x2270u,
+               "fn_pad_read_state must remain at +0x2270");
 
-/* Host-side initializer macros for fg_rt_syms.pm4_init[50] & res_desc[3][14]. */
+/* Host-side initializer macros for fg_rt_syms.pm4_init[74] & res_desc[3][14]. */
 #define FG_PM4_INIT_TABLE { \
     /* [0..3]   SET_SH_REG COMPUTE_PGM_LO/HI (+0x20c): [2]=sh_va>>8, [3]=sh_va>>40 */ \
     0xc0027602u, 0x0000020cu, 0x00000000u, 0x00000000u, \
@@ -167,12 +179,33 @@ _Static_assert(__builtin_offsetof(struct fg_rt_syms, fn_pad_read_state) == 0x19a
      *          + fast GL1/GLV/GLK/GLM inv; [33]=desc_va>>8, [34]=desc_va>>40 */ \
     0xc0065800u, 0x00000000u, 0x00000004u, 0x00000000u, \
     0x00000000u, 0x00000000u, 0x0000000au, 0x000053a0u, \
-    /* [37..41] DISPATCH_DIRECT: [38]=grid_x, [39]=grid_y, [40]=1, [41]=5 (Wave64) */ \
+    /* [37..59] room for FG_PM4_CARRY: one NOP over 22 dwords, whatever the runtime puts there */ \
+    0xc0151000u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, \
+    /* [60..64] DISPATCH_DIRECT: [61]=grid_x, [62]=grid_y, [63]=1, [64]=5 (Wave64) */ \
     0xc0031502u, 0x00000000u, 0x00000000u, 0x00000001u, 0x00000005u, \
-    /* [42..49] RELEASE_MEM (CS_DONE EOP, GL2_WB without GL2_INV, INT_SEL=3 write confirm): */ \
-    /*          [45]=fence_va lo, [46]=fence_va hi, [47]=seq */ \
+    /* [65..72] RELEASE_MEM (CS_DONE EOP, GL2_WB without GL2_INV, INT_SEL=3 write confirm): */ \
+    /*          [68]=fence_va lo, [69]=fence_va hi, [70]=seq */ \
     0xc0064900u, 0x0620e528u, 0x23010000u, 0x00000000u, \
-    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u \
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, \
+    0x00000000u \
+}
+
+/* Goes over dwords 37..59. Everything set before stays valid for all three dispatches. The grid
+ * is 2736 x 1536 texels: every 16:9 motion buffer the depth history takes; the passes skip what
+ * lies outside the real one. EVENT_WRITE CS_PARTIAL_FLUSH waits for a pass to finish; their
+ * buffer accesses go straight to GL2, so no cache has to be flushed in between. */
+#define FG_PM4_CARRY_AT 37u
+#define FG_PM4_CARRY { \
+    /* [37..39] SET_SH_REG COMPUTE_PGM_LO = clear pass; [40..44] dispatch; [45..46] wait */ \
+    0xc0017602u, 0x0000020cu, 0x00000000u, \
+    0xc0031502u, 0x00000156u, 0x000000c0u, 0x00000001u, 0x00000005u, \
+    0xc0004600u, 0x00000407u, \
+    /* [47..49] COMPUTE_PGM_LO = carry pass; [50..54] dispatch; [55..56] wait */ \
+    0xc0017602u, 0x0000020cu, 0x00000000u, \
+    0xc0031502u, 0x00000156u, 0x000000c0u, 0x00000001u, 0x00000005u, \
+    0xc0004600u, 0x00000407u, \
+    /* [57..59] COMPUTE_PGM_LO = blend pass */ \
+    0xc0017602u, 0x0000020cu, 0x00000000u \
 }
 
 #define FG_RES_DESC_TABLE { \
